@@ -35,6 +35,7 @@ python3 ips.py start | stop | status | logs
 python3 ips.py pi-start       # on the Pi: hub + camera agent + fullscreen display
 python3 ips.py test           # all unit suites (C++ hub, Python agent/motion, Johnny's tracker)
 python3 ips.py test --e2e     # adds the end-to-end suite (starts a real hub on port 8099)
+python3 ips.py pi-start --slides  # swipes press arrow keys only (slideshows), see docs/RUNBOOK.md
 python3 ips.py calibrate auto # map the camera onto the projected surface (needs pi-start running; no hand needed)
 ```
 - Redo `calibrate auto` whenever the camera or projector moves. It only needs the camera to see the projected picture, so it works with nobody at the Pi.

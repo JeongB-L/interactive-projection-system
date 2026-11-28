@@ -281,10 +281,17 @@ def cmd_pi_start(a):
     else:
         cmd = [AGENT_PY, os.path.join(ROOT, "edge", "agent.py"), "--hub", BASE.split("//", 1)[1],
                "--source", a.source, "--cams", *[str(c) for c in a.cams]]
+        slides = a.slides or a.slides_reverse
         if a.os_pointer:
             cmd.append("--os-pointer")
+        if slides:
+            cmd.append("--slides-reverse" if a.slides_reverse else "--slides")
+        if a.mirror:
+            cmd.append("--mirror")
         # Real touches (clicks work in external websites too) when the virtual touchscreen is set up (~/ts.sh).
-        if not a.no_touch and os.access(TOUCH_DEV, os.W_OK):
+        if slides:
+            pass  # slides mode only presses arrow keys, so the touchscreen stays unused
+        elif not a.no_touch and os.access(TOUCH_DEV, os.W_OK):
             cmd += ["--touch-device", TOUCH_DEV]
             print("virtual touchscreen found: pinches become real touches")
         elif not a.no_touch:
@@ -329,7 +336,8 @@ def cmd_autostart(a):
         sys.exit("install-autostart is for the Raspberry Pi / Linux desktop")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     cams = " ".join(str(c) for c in a.cams)
-    extra = " --os-pointer" if a.os_pointer else ""
+    extra = "".join(" --" + name.replace("_", "-") for name in ("os_pointer", "slides", "slides_reverse", "mirror")
+                    if getattr(a, name))
     with open(path, "w") as f:
         f.write("[Desktop Entry]\nType=Application\nName=Interactive Projection System\n"
                 "Exec=%s %s pi-start --source %s --cams %s%s\nX-GNOME-Autostart-enabled=true\n"
@@ -533,6 +541,9 @@ def main():
                ("--video", dict(default="", help="video or photo file for --source video")),
                ("--cams", dict(type=int, nargs="+", default=[0])),
                ("--os-pointer", dict(action="store_true")),
+               ("--slides", dict(action="store_true", help="slideshow control: left / right swipes press the arrow keys")),
+               ("--slides-reverse", dict(action="store_true", help="slideshow control with swipe left = next slide")),
+               ("--mirror", dict(action="store_true", help="flip the camera image (use when you face the camera)")),
                ("--no-touch", dict(action="store_true", help="do not use the virtual touchscreen even if it is set up")),
                ("--max-hands", dict(type=int, choices=[1, 2], default=1, help="hands to track (2 enables two-hand zoom, uses more CPU)")))
     add("pi-start", cmd_pi_start, *pi_args, ("--no-kiosk", dict(action="store_true")))

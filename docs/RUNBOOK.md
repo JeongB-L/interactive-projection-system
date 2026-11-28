@@ -79,6 +79,24 @@ What to check first on the real Pi (none of this has run on hardware yet):
 5. If `import picamera2, mediapipe` fails with a numpy error: `.venv/bin/pip install "numpy<2"`.
 6. Camera video fills disk fast (about 2 MB/s per camera); prefer an SSD over the SD card if you record video.
 
+## Controlling a slideshow (slides mode)
+
+Swipe left / right in front of the camera to change slides in PowerPoint, Google Slides or Impress. Only the arrow keys are
+pressed: the mouse is not moved or clicked, pinches and up / down swipes do nothing. The slideshow window must have focus.
+
+On a laptop with a webcam (one-time: `pip install -r requirements-pi.txt pyautogui`, and put `hand_landmarker.task` in `models/`):
+```
+python ips.py pi-start --source camera --slides --mirror --no-kiosk
+```
+Then start the slideshow full screen. `python ips.py stop` ends it.
+
+- Right = next slide. If it goes the wrong way, use `--slides-reverse` instead of `--slides`.
+- `--mirror` makes left / right match your own hands when you face the camera.
+- After a swipe, the same direction is ignored for 1 s and the opposite one (your hand coming back) for 1.5 s.
+- For a talk, `"gesture_source": "hub"` in `config.json` is the stricter choice: a swipe then needs an open palm moving fast.
+  With `"edge"` (Johnny's engine) a quick move without an open palm may also count.
+- On the Pi (Wayland) it uses `ydotool`, which is not yet tried on this hardware. Not tested with real hands anywhere.
+
 ## Who can reach the hub (security)
 
 By default the hub listens on **this computer only** (`"bind": "127.0.0.1"` in `config.json`). That is the right setting when the hub,

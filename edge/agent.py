@@ -8,7 +8,8 @@
 #     replay     re-send a recording the hub made earlier
 #     camera / picamera  real cameras + MediaPipe hand tracking (written but not yet tested on hardware)
 #   It can also turn the hub's actions into real OS mouse events (--os-pointer) so any window
-#   on the Pi, such as a real web browser, can be controlled by gestures.
+#   on the Pi, such as a real web browser, can be controlled by gestures. --slides is the narrow version for
+#   presentations: left / right swipes press the arrow keys and nothing else happens.
 #   When the hub asks for it (`python3 ips.py calibrate auto`), it also runs the automatic surface calibration
 #   (edge/surface_calib.py): the projector shows a marker pattern and the camera measures where the picture is.
 # ---------------------------------------------------------------------------
@@ -146,11 +147,14 @@ class Link:
         self.ws = WS(host, int(port), "/edge")
         # First message: who we are, which cameras we have, and whether we want real OS mouse events.
         hello = {"t": "hello", "device": args.device, "source": args.source,
-                 "cameras": list(range(len(args.cam_list))), "os_pointer": bool(args.os_pointer or args.touch_device),
+                 "cameras": list(range(len(args.cam_list))), "os_pointer": bool(args.os_pointer or args.touch_device or getattr(args, "slides", False)),
                  "token": os.environ.get("IPS_TOKEN", "")}
         self.ws.send_text(json.dumps(hello))
         self.pointer = None
-        if args.touch_device:
+        if getattr(args, "slides", False):
+            self.pointer = SlidePointer(reverse=args.slides_reverse)
+            print("slides mode: swipe left / right presses the arrow keys; the mouse is not touched", flush=True)
+        elif args.touch_device:
             w, h = (int(v) for v in args.screen.lower().split("x"))
             self.pointer = TouchPointer(args.touch_device, w, h)
             print("clicks go to the virtual touchscreen %s (screen %dx%d)" % (args.touch_device, w, h), flush=True)
@@ -265,6 +269,41 @@ class OsPointer:
             self.g.mouseUp()
         elif k == "swipe":
             self.g.press({"left": "left", "right": "right", "up": "up", "down": "down"}[a["detail"]])
+
+
+# After a swipe, an opposite swipe within this many seconds is taken to be the hand travelling back.
+SLIDE_RETURN_GUARD_S = 1.5
+# One hand movement can be reported as two swipes the same way; repeats within this many seconds are ignored.
+SLIDE_REPEAT_GUARD_S = 1.0
+
+
+class SlidePointer(OsPointer):
+    """Slides mode (--slides): control a slideshow (PowerPoint, Google Slides, Impress...) in the focused window.
+    Only left / right swipes do anything: they press the left / right arrow key. The mouse is never moved or
+    clicked, and up / down swipes are ignored. Two guards keep one hand movement to one slide: a second swipe
+    the same way is ignored briefly, and so is a swipe the other way (the hand travelling back)."""
+
+    OPPOSITE = {"left": "right", "right": "left"}
+
+    def __init__(self, reverse=False, clock=time.monotonic):
+        super().__init__()
+        self.reverse = reverse  # True: swipe left = next slide
+        self.clock = clock
+        self.last_dir, self.last_t = None, 0.0
+
+    def apply(self, a):
+        d = a.get("detail")
+        if a.get("kind") != "swipe" or d not in self.OPPOSITE:
+            return
+        now = self.clock()
+        if self.last_dir == self.OPPOSITE[d] and now - self.last_t < SLIDE_RETURN_GUARD_S:
+            return  # the return stroke (it does not restart the timer)
+        if self.last_dir == d and now - self.last_t < SLIDE_REPEAT_GUARD_S:
+            return  # the same movement reported twice
+        self.last_dir, self.last_t = d, now
+        key = self.OPPOSITE[d] if self.reverse else d
+        print("slides: swipe %s -> %s arrow" % (d, key), flush=True)
+        super().apply({"kind": "swipe", "detail": key})
 
 
 class TouchPointer:
@@ -621,6 +660,9 @@ def main():
     ap.add_argument("--seconds", type=float, default=0, help="0 = run until stopped")
     ap.add_argument("--replay", help="events.ndjson recorded by the hub")
     ap.add_argument("--os-pointer", action="store_true", help="inject real OS mouse events (needs pyautogui)")
+    ap.add_argument("--slides", action="store_true", help="slideshow control: only left / right swipes press the "
+                    "arrow keys; no mouse movement or clicks (needs pyautogui, or ydotool on Wayland)")
+    ap.add_argument("--slides-reverse", action="store_true", help="slides mode with swipe LEFT for the next slide")
     ap.add_argument("--touch-device", default="", help="send pinches as real touches to this virtual touchscreen "
                     "(e.g. /dev/virtual_touchscreen); makes clicks work in any page, external websites included")
     ap.add_argument("--screen", default="1920x1080", help="projector size in pixels, for --touch-device")
@@ -634,6 +676,9 @@ def main():
     ap.add_argument("--gain", type=float, default=None, help="Pi camera analogue gain when --exposure-us is used")
     ap.add_argument("--two-hands", action="store_true", help="synthetic source only: add a two-hand zoom to the scripted routine")
     args = ap.parse_args()
+    args.slides = args.slides or args.slides_reverse
+    if args.slides and (args.os_pointer or args.touch_device):
+        ap.error("--slides cannot be combined with --os-pointer or --touch-device")
     args.cam_list = args.cams
     # Johnny's motion engine: one per camera, run on every source so the hub can use or compare its events.
     args.bridge = None
