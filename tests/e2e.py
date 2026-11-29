@@ -396,7 +396,7 @@ class SurfaceCalibration(unittest.TestCase):
             display = DisplayListener()
             # The real agent connection and calibrator; frames come from a synthetic camera instead of the Pi camera.
             args = types.SimpleNamespace(hub="127.0.0.1:%d" % PORT, device="e2e-cam", source="video", cam_list=[0],
-                                         os_pointer=False)
+                                         os_pointer=False, touch_device="")
             args.calib = sc.AutoCalibrator(lambda m: None, [0], settle_s=0.3, want_frames=5, timeout_s=10)
             link = agent.Link(args)
             frame = pics.camera_image()
