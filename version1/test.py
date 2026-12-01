@@ -3,12 +3,13 @@
 
 import argparse
 from contextlib import ExitStack
+import math
 import os
 from pathlib import Path
 import sys
 import time
 
-PALM_POINTS = (0, 5, 9, 13, 17)
+KNUCKLE_POINTS = (5, 9, 13, 17)
 DEFAULT_MODEL = Path(__file__).resolve().with_name("gesture_recognizer.task")
 
 
@@ -24,6 +25,8 @@ def parse_args():
     parser.add_argument("--y-max", type=int, default=1024, help="inclusive device maximum")
     parser.add_argument("--click-gesture", default="Thumb_Up", help="gesture that holds the touch down")
     parser.add_argument("--min-score", type=float, default=0.6)
+    parser.add_argument("--cursor-deadband", type=int, default=3,
+                        help="minimum movement in touchscreen units (default: 3)")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--debug", action="store_true", help="log frame and gesture status to stderr")
     parser.add_argument("--output", type=Path, help="write a command log to this file")
@@ -38,6 +41,8 @@ def parse_args():
         parser.error("screen dimensions must be at least 2")
     if not 0.0 <= args.min_score <= 1.0:
         parser.error("--min-score must be between 0 and 1")
+    if args.cursor_deadband < 0:
+        parser.error("--cursor-deadband must be nonnegative")
     if args.output and args.device and args.output.resolve() == args.device.resolve():
         parser.error("--output and --device must point to different paths")
     return args
@@ -47,14 +52,51 @@ def log(message):
     print(message, file=sys.stderr, flush=True)
 
 
-def pixel(value, length):
-    return round(max(0.0, min(1.0, value)) * (length - 1))
+def axis_coordinate(value, maximum):
+    return round(max(0.0, min(1.0, value)) * maximum)
 
 
 def palm_center(landmarks):
-    return (
-        sum(landmarks[index].x for index in PALM_POINTS) / len(PALM_POINTS),
-        sum(landmarks[index].y for index in PALM_POINTS) / len(PALM_POINTS),
+    # Anchor halfway between the wrist and the center of the knuckle row.
+    wrist = landmarks[0]
+    knuckle_x = sum(landmarks[index].x for index in KNUCKLE_POINTS) / len(KNUCKLE_POINTS)
+    knuckle_y = sum(landmarks[index].y for index in KNUCKLE_POINTS) / len(KNUCKLE_POINTS)
+    return (wrist.x + knuckle_x) / 2, (wrist.y + knuckle_y) / 2
+
+
+class CursorSmoother:
+    def __init__(self, screen_width, screen_height):
+        diagonal = math.hypot(screen_width, screen_height)
+        self.x_scale = screen_width / diagonal
+        self.y_scale = screen_height / diagonal
+        self.position = None
+        self.timestamp_ms = 0
+
+    def update(self, center, timestamp_ms):
+        if center is None:
+            self.position = None
+        elif self.position is None:
+            self.position = center
+        else:
+            x, y = self.position
+            dx, dy = center[0] - x, center[1] - y
+            distance = math.hypot(dx * self.x_scale, dy * self.y_scale)
+            # Use a shorter time constant for larger movements to reduce lag.
+            movement = min(1.0, distance / 0.06)
+            time_constant_ms = 110 - 85 * movement
+            elapsed_ms = timestamp_ms - self.timestamp_ms
+            weight = -math.expm1(-elapsed_ms / time_constant_ms)
+            self.position = x + weight * dx, y + weight * dy
+        self.timestamp_ms = timestamp_ms
+        return self.position
+
+
+def should_send_position(position, previous, maxima, deadband):
+    if previous is None:
+        return True
+    return any(
+        current != last and (abs(current - last) >= deadband or current in (0, maximum))
+        for current, last, maximum in zip(position, previous, maxima)
     )
 
 
@@ -117,6 +159,8 @@ def run(args):
 
         last_timestamp_ms = -1
         next_log_ms = 0
+        smoother = CursorSmoother(args.screen_width, args.screen_height)
+        axis_maxima = (args.x_max, args.y_max)
         last_touch_position = None
         touch_down = False
         click_count = 0
@@ -149,7 +193,8 @@ def run(args):
             top_gesture = max(categories, key=lambda category: category.score, default=None)
             label = top_gesture.category_name if top_gesture else ""
             score = top_gesture.score if top_gesture else 0.0
-            center = palm_center(result.hand_landmarks[0]) if result.hand_landmarks else None
+            raw_center = palm_center(result.hand_landmarks[0]) if result.hand_landmarks else None
+            center = smoother.update(raw_center, timestamp_ms)
 
             gesture_held = (
                 center is not None and label == args.click_gesture and score >= args.min_score
@@ -160,12 +205,12 @@ def run(args):
             if center is None:
                 last_touch_position = None
             else:
-                screen_x = pixel(center[0], args.screen_width)
-                screen_y = pixel(center[1], args.screen_height)
-                device_x = round(screen_x * args.x_max / (args.screen_width - 1))
-                device_y = round(screen_y * args.y_max / (args.screen_height - 1))
+                device_x = axis_coordinate(center[0], args.x_max)
+                device_y = axis_coordinate(center[1], args.y_max)
                 touch_position = (device_x, device_y)
-                if touch_position != last_touch_position:
+                if should_send_position(
+                    touch_position, last_touch_position, axis_maxima, args.cursor_deadband
+                ):
                     send_block(
                         device, output,
                         f"X {device_x}", f"Y {device_y}",
@@ -184,7 +229,10 @@ def run(args):
             if not args.headless:
                 if center is not None:
                     height, width = frame.shape[:2]
-                    position = (pixel(center[0], width), pixel(center[1], height))
+                    position = (
+                        axis_coordinate(center[0], width - 1),
+                        axis_coordinate(center[1], height - 1),
+                    )
                     cv2.circle(frame, position, 7, (0, 255, 0), -1)
                 cv2.putText(frame, f"{label or '-'} {score:.2f}", (12, 28),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
