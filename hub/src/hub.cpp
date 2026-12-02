@@ -9,6 +9,8 @@
 // ---------------------------------------------------------------------------
 #include "hub.hpp"
 
+#include "camview.hpp"
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -111,6 +113,7 @@ namespace ips
 		int id = next_display_++;
 		s(json{{"t", "content"}, {"url", current_url_}, {"app", current_app_}}.dump());
 		s(json{{"t", "brightness"}, {"value", brightness_}}.dump());
+		s(json{{"t", "camera_view"}, {"show", camera_view_}}.dump());
 		displays_[id] = std::move(s);
 		return id;
 	}
@@ -150,6 +153,7 @@ namespace ips
 			recorder_->close();
 			recorder_.reset();
 		}
+		previews_.clear(); // never show an old picture as if it were live
 		broadcast({{"t", "action"}, {"kind", "hide"}});
 		// An automatic calibration cannot finish without the agent: end it, and never leave the pattern on screen.
 		if (auto_calib_active_)
@@ -653,6 +657,80 @@ namespace ips
 			recorder_->frame(cam, jpeg, n);
 	}
 
+	// ---- camera view -------------------------------------------------------------
+
+	// A preview frame only replaces the previous one in memory (it is never written to disk).
+	void Hub::on_preview(int cam, const uint8_t *jpeg, size_t n)
+	{
+		auto img = std::make_shared<const std::string>(reinterpret_cast<const char *>(jpeg), n);
+		std::lock_guard lk(m_);
+		previews_[cam] = {std::move(img), steady_us()};
+		++preview_frames_;
+	}
+
+	// The newest preview, or nullptr when there is none from the last few seconds.
+	std::shared_ptr<const std::string> Hub::camera_jpeg(int cam)
+	{
+		std::lock_guard lk(m_);
+		auto it = previews_.find(cam);
+		if (it == previews_.end() || steady_us() - it->second.t_us > 5'000'000)
+			return nullptr;
+		return it->second.jpeg;
+	}
+
+	// Show / hide (or, with no "show" field, toggle) the camera view panel on every display page.
+	bool Hub::set_camera_view(const json &msg)
+	{
+		std::lock_guard lk(m_);
+		camera_view_ = msg.contains("show") && msg["show"].is_boolean() ? msg["show"].get<bool>() : !camera_view_;
+		broadcast({{"t", "camera_view"}, {"show", camera_view_}});
+		return camera_view_;
+	}
+
+	// Per camera: the calibration in both directions, how much of the screen it sees, the screen's corners in the
+	// camera image, and the age of the newest preview. Cameras appear once they are calibrated or send anything.
+	json Hub::camera_info()
+	{
+		std::lock_guard lk(m_);
+		int64_t now = steady_us();
+		std::map<int, bool> ids;
+		for (auto &[c, n] : frames_by_cam_)
+			ids[c] = true;
+		for (auto &[c, p] : previews_)
+			ids[c] = true;
+		for (auto &[c, h] : mapper_.all())
+			ids[c] = true;
+		json cams = json::object();
+		for (auto &[c, unused] : ids)
+		{
+			json j = {{"calibrated", false}, {"preview", nullptr}};
+			auto pv = previews_.find(c);
+			if (pv != previews_.end())
+				j["preview"] = {{"age_ms", (now - pv->second.t_us) / 1000}, {"bytes", pv->second.jpeg->size()}};
+			const Homography *h = mapper_.get(c);
+			Homography inv;
+			if (h && invert_homography(*h, inv))
+			{
+				ViewCoverage v = view_coverage(*h);
+				json corners = json::array();
+				for (auto &p : v.corners)
+					corners.push_back(p ? json::array({p->x, p->y}) : json(nullptr));
+				j["calibrated"] = true;
+				j["h"] = h->h;
+				j["h_inv"] = inv.h;
+				j["screen_seen"] = v.screen_seen;
+				j["edges"] = {{"top", v.edges[0]}, {"right", v.edges[1]}, {"bottom", v.edges[2]}, {"left", v.edges[3]}};
+				j["corners"] = corners;
+				j["corner_seen"] = {{"tl", v.corner_seen[0]}, {"tr", v.corner_seen[1]}, {"br", v.corner_seen[2]}, {"bl", v.corner_seen[3]}};
+				j["summary"] = coverage_summary(v);
+			}
+			else
+				j["summary"] = "camera not calibrated: run Calibrate to see the screen outline";
+			cams[std::to_string(c)] = j;
+		}
+		return {{"show", camera_view_}, {"screen", {mapper_.width(), mapper_.height()}}, {"cams", cams}};
+	}
+
 	// ---- queries ---------------------------------------------------------------
 
 	// Percentile p (0..1) of a list of numbers; used for p50/p95 latency.
@@ -707,6 +785,8 @@ namespace ips
 				{"dropped", dropped_},
 				{"bad_messages", bad_},
 				{"jpeg_frames", jpeg_frames_},
+				{"preview_frames", preview_frames_},
+				{"camera_view", camera_view_},
 				{"actions", actions_},
 				{"gesture_counts", gesture_counts_},
 				{"gesture_source", cfg_.gesture_source},

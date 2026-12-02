@@ -9,7 +9,7 @@
 //
 //   Safety rules implemented here (each has a test in tests/e2e.py):
 //     - A URL can only ever name a file INSIDE the ui/ folder (no "..", no "//absolute/paths", no drive letters).
-//     - Sensitive calls (shut down, ask the AI, calibrate (all /api/calibrate/... calls), dim, list stored files, open an arbitrary URL) are
+//     - Sensitive calls (shut down, ask the AI, calibrate (all /api/calibrate/... calls), dim, list stored files, open an arbitrary URL, the live camera picture) are
 //       accepted from this computer, or from elsewhere only with the secret IPS_TOKEN in an X-IPS-Token header.
 //     - One malformed message cannot silently kill a connection's reader, and one stuck client cannot freeze
 //       the hub: messages to each client go through that client's own queue and writer thread.
@@ -154,6 +154,18 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
   // Read-only API calls (GET). Status and the app list are open; stored-file locations are not.
   if (path == "/api/status") return reply_json(s, req, hub.status());
   if (path == "/api/apps") return reply_json(s, req, hub.apps_json());
+  // Camera view: the outline / coverage numbers are open like /api/status; the picture of the room is not.
+  if (path == "/api/camera") return reply_json(s, req, hub.camera_info());
+  if (path.rfind("/api/camera/", 0) == 0 && !post) {
+    if (!ok) return forbidden();
+    std::string name = path.substr(12);  // "0.jpg"
+    if (name.size() < 5 || name.size() > 7 || name.compare(name.size() - 4, 4, ".jpg") != 0 ||
+        name.find_first_not_of("0123456789") != name.size() - 4)
+      return reply(s, req, http::status::not_found, "text/plain", "not found");
+    auto jpg = hub.camera_jpeg(std::stoi(name.substr(0, name.size() - 4)));
+    if (!jpg) return reply(s, req, http::status::not_found, "text/plain", "no live camera image");
+    return reply(s, req, http::status::ok, "image/jpeg", *jpg);
+  }
   if (path == "/api/sessions") return ok ? reply_json(s, req, hub.catalog().sessions()) : forbidden();
   if (path == "/api/assets") {
     if (!ok) return forbidden();
@@ -172,6 +184,8 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
     return reply_json(s, req, {{"ok", true}});
   }
   if (path == "/api/home") { hub.home(); return reply_json(s, req, {{"ok", true}}); }
+  // Show / hide / toggle the camera view panel (only changes what the projector shows; the picture itself is protected).
+  if (path == "/api/camera_view") return reply_json(s, req, {{"ok", true}, {"show", hub.set_camera_view(b)}});
   if (path == "/api/launch") {
     // Opening one of the configured apps is open to the launcher page; opening an arbitrary URL is not.
     std::string what = b.value("app", b.value("url", ""));
@@ -351,9 +365,11 @@ void handle_edge(WsPeer& p, Hub& hub) {
           p.send(json{{"t", "pong"}, {"ts", j.value<int64_t>("ts", 0)}}.dump());
         }
       } else if (cleanup.registered && buf.size() > 1) {
-        // Binary message = a camera JPEG: first byte is the camera index, the rest is the image.
+        // Binary message = a camera JPEG. First byte: the camera index, plus 0x80 for a live preview (kept in
+        // memory for the camera view, never recorded); without 0x80 it is a frame for the recording.
         const auto* d = static_cast<const uint8_t*>(buf.data().data());
-        hub.on_frame(d[0], d + 1, buf.size() - 1);
+        if (d[0] & 0x80) hub.on_preview(d[0] & 0x7f, d + 1, buf.size() - 1);
+        else hub.on_frame(d[0], d + 1, buf.size() - 1);
       }
     } catch (const std::exception&) {
       // Wrong types inside the message (for example a number where text belongs): count it and carry on.

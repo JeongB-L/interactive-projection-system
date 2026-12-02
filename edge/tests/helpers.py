@@ -32,12 +32,16 @@ class FakeLink:
         self.alive = True
         self.sent = []
         self.jpegs = []
+        self.previews = []
 
     def send(self, msg):
         self.sent.append(msg)
 
     def send_jpeg(self, cam, jpeg):
         self.jpegs.append((cam, jpeg))
+
+    def send_preview(self, cam, jpeg):
+        self.previews.append((cam, jpeg))
 
 
 # The command-line arguments the agent's source functions read, with safe defaults; override with keywords.

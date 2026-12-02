@@ -69,6 +69,7 @@ namespace ips
 		// --- data in (called from the Pi connection's thread) ---
 		void on_hands(const json &msg);						   // one camera's hand landmarks for one frame
 		void on_frame(int cam, const uint8_t *jpeg, size_t n); // one camera JPEG (stored if enabled)
+		void on_preview(int cam, const uint8_t *jpeg, size_t n); // small live preview JPEG: kept in memory, never recorded
 
 		// --- control (called from HTTP handlers, i.e. the command-line tool) ---
 		bool launch(const std::string &app_or_url); // switch the displayed app
@@ -85,11 +86,17 @@ namespace ips
 		void on_calib_result(const json &msg);								 // agent: the measured homographies
 		void set_display_size(int w, int h);		// the display page reports its pixel size
 		void set_brightness(double b);				// dim the projected image (0..1)
+		// Camera view panel on the projected page: {"show": true|false}, or {} to toggle. Returns the new state.
+		bool set_camera_view(const json &msg);
 		void shutdown();							// flush recordings before exit
 
 		// --- queries ---
 		json status();			// live numbers for the status page
 		json apps_json() const; // list of configured apps
+		// Camera view: the newest preview JPEG of a camera (nullptr if none in the last few seconds), and what the
+		// page needs to draw the projected screen's outline on it (GET /api/camera, see docs/PROTOCOL.md).
+		std::shared_ptr<const std::string> camera_jpeg(int cam);
+		json camera_info();
 		Catalog &catalog() { return *catalog_; }
 		void note_bad_message(); // count a message the server received but could not understand
 		const Config &config() const { return cfg_; }
@@ -145,6 +152,15 @@ namespace ips
 		uint64_t motion_frames_ = 0;                                  // hands messages that carried Johnny's motion data
 		std::map<std::string, uint64_t> compare_hub_, compare_edge_;  // what each engine detected (excluding cursor moves)
 		uint64_t jpeg_frames_ = 0;
+		// camera view: newest preview per camera (replaced, never stored on disk) and whether the panel is shown
+		struct LivePreview
+		{
+			std::shared_ptr<const std::string> jpeg;
+			int64_t t_us = 0;
+		};
+		std::map<int, LivePreview> previews_;
+		uint64_t preview_frames_ = 0;
+		bool camera_view_ = false;
 	};
 
 } // namespace ips

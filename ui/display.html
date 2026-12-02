@@ -9,6 +9,8 @@ WHAT THIS FILE DOES
   It also shows calibration markers, dims the picture on request, and tells the hub its own size.
   For the automatic surface calibration it covers the screen with a pattern of ArUco markers (drawn from the
   black/white bits the agent sends), which the camera then measures.
+  The camera view panel (Camera view tile, or POST /api/camera_view) shows in a corner what the camera sees, with
+  the projected screen's outline, over any app (ui/camview.js).
 -->
 <html lang="en">
 <head>
@@ -45,6 +47,15 @@ WHAT THIS FILE DOES
   /* Small badge showing the connection status to the hub. */
   #conn { position: fixed; right: 8px; top: 8px; font-size: 12px; color: #fff; background: #b91c1c; padding: 2px 8px; border-radius: 6px; z-index: 30; }
   #conn.ok { background: #15803d; }
+  /* Camera view panel: over every app (and the Home button), below calibration, toasts and the pattern. Clicks pass
+     through it. It sits in the screen corner the camera sees least, and its photo is dimmed and nearly grey, so the
+     camera is unlikely to pick up the hand in the picture as a second, real hand. */
+  #camview { position: fixed; width: 28vw; z-index: 13; display: none; pointer-events: none; background: rgba(0,0,0,.85);
+             border: 2px solid #475569; border-radius: 8px; padding: 6px; box-sizing: border-box; }
+  #camview.tl { left: 1vw; top: 1vh; } #camview.tr { right: 1vw; top: 1vh; }
+  #camview.bl { left: 1vw; bottom: 1vh; } #camview.br { right: 1vw; bottom: 1vh; }
+  #camview canvas { max-height: 40vh; }  /* a portrait camera image must not fill the screen's height */
+  .camview-caption { color: #e5e7eb; font-size: 15px; margin-top: 4px; line-height: 1.25; }
 </style>
 </head>
 <body>
@@ -58,6 +69,8 @@ WHAT THIS FILE DOES
 <div id="dim"></div>
 <div id="toast"></div>
 <div id="conn">connecting</div>
+<div id="camview" class="tr"></div>
+<script src="/ui/camview.js"></script>
 <script>
 // References to page elements, plus two bits of state (last pressed element, toast timer).
 const frame = document.getElementById('app'), cursor = document.getElementById('cursor');
@@ -186,13 +199,32 @@ function onPattern(m) {
   patternTimer = setTimeout(() => { cv.style.display = 'none'; }, 60000);
 }
 
+// Camera view panel. The hub remembers whether it is on (so a reloaded page gets it back); localStorage only avoids
+// a flash before the hub's answer arrives. The panel moves to the screen corner the camera sees least (it changes
+// corner only when another one is clearly better, so it does not jump around).
+const camEl = document.getElementById('camview');
+let camCorner = 'tr';
+const camView = new CamView(camEl, { cam: 0, fps: 5, dim: true, onInfo: info => {
+  const seen = info && info.corner_seen;
+  if (!seen) return;
+  let best = camCorner;
+  for (const k of ['tr', 'tl', 'br', 'bl']) if (seen[k] < seen[best] - 0.1) best = k;
+  if (best !== camCorner) { camEl.classList.remove(camCorner); camEl.classList.add(best); camCorner = best; }
+} });
+function onCameraView(show) {
+  try { localStorage.setItem('ips.cameraView', show ? '1' : '0'); } catch (e) {}
+  camEl.style.display = show ? 'block' : 'none';
+  if (show) camView.start(); else camView.stop();
+}
+try { if (localStorage.getItem('ips.cameraView') === '1') onCameraView(true); } catch (e) {}
+
 // Open the WebSocket to the hub's /display path and react to each message; reconnect automatically if it drops.
 function connect() {
   const ws = new WebSocket('ws://' + location.host + '/display');
   ws.onopen = () => { conn.textContent = 'live'; conn.className = 'ok'; postSize(); setTimeout(() => conn.style.display = 'none', 1500); };
   ws.onclose = () => { conn.style.display = 'block'; conn.textContent = 'reconnecting'; conn.className = ''; setTimeout(connect, 1000); };
   // Message types: action (cursor/gesture), content (switch app), calib (markers), calib_pattern (automatic
-  // calibration pattern), brightness (dim).
+  // calibration pattern), brightness (dim), camera_view (show / hide the camera view panel).
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.t === 'action') onAction(m);
@@ -200,6 +232,7 @@ function connect() {
     else if (m.t === 'calib') onCalib(m);
     else if (m.t === 'calib_pattern') onPattern(m);
     else if (m.t === 'brightness') document.getElementById('dim').style.opacity = 1 - m.value;
+    else if (m.t === 'camera_view') onCameraView(!!m.show);
   };
 }
 // Report the size again if the window changes, then start connecting.

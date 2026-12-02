@@ -5,6 +5,8 @@ WHAT THIS FILE DOES
   A plain status page for the operator (not projected). Once a second it asks the hub for its
   live numbers and shows them: is the Pi connected, frames per second, processing and
   end-to-end latency, dropped frames, gesture counts, and where recordings are stored.
+  Below the table: the live camera view with the projected screen's outline (ui/camview.js), and a button that
+  shows / hides the same view on the projector.
 -->
 <html lang="en"><head><meta charset="utf-8"><title>IPS status</title>
 <!-- Styles: simple table. -->
@@ -14,11 +16,23 @@ WHAT THIS FILE DOES
   td, th { border: 1px solid #ccc; padding: 4px 10px; text-align: left; }
   .ok { color: #15803d; } .bad { color: #b91c1c; }
   code { background: #eee; padding: 1px 4px; }
+  #cam { width: 640px; max-width: 100%; background: #000; padding: 6px; border-radius: 6px; }
+  #cam canvas { max-height: 70vh; }
+  .camview-caption { color: #e5e7eb; margin-top: 4px; }
 </style></head>
 <body>
 <h2>Interactive Projection System: hub status</h2>
 <div id="o">loading...</div>
+<h3>Camera view <button id="camtoggle">show on projector</button></h3>
+<p><small>The camera's picture with the projected screen's outline in yellow (white frame = the camera image).
+Hands outside the yellow-and-white overlap cannot be tracked.</small></p>
+<div id="cam"></div>
+<script src="/ui/camview.js"></script>
 <script>
+// The live camera view (always on here), and the projector panel toggle.
+new CamView(document.getElementById('cam'), { cam: 0, fps: 5 }).start();
+const camBtn = document.getElementById('camtoggle');
+camBtn.addEventListener('click', () => fetch('/api/camera_view', { method: 'POST', body: '{}' }).then(tick));
 // Escape text from the hub before it goes into the page (a device name sent by an agent could contain HTML).
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Format a number with d decimals ('-' when it is missing).
@@ -34,6 +48,7 @@ async function tick() {
     const calibText = ac.active ? 'running...' : !al ? '-' : (al.results || []).map(r => 'cam' + r.cam + ': ' +
       (r.ok ? (r.quality + ', ' + f(r.rms_px) + ' px rms, ' + r.markers + '/' + r.of + ' markers') : 'failed (' + r.reason + ')')).join('; ') || ('failed (' + al.error + ')');
     const last = s.last_gestures.slice().reverse().map(g => esc(g.kind + (g.dir ? ' ' + g.dir : ''))).join(', ') || '-';
+    camBtn.textContent = s.camera_view ? 'hide on projector' : 'show on projector';
     document.getElementById('o').innerHTML = `
       <table>
       <tr><th>Edge (Pi)</th><td class="${s.edge_connected ? 'ok' : 'bad'}">${s.edge_connected ? 'connected: ' + esc(s.edge_device) : 'not connected'}</td></tr>
@@ -46,7 +61,7 @@ async function tick() {
       <tr><th>End-to-end ms (p50 / p95)</th><td>${f(s.e2e_ms.p50)} / ${f(s.e2e_ms.p95)} <small>(needs synced clocks)</small></td></tr>
       <tr><th>Tracking ms on Pi (avg)</th><td>${f(s.track_ms_avg)}</td></tr>
       <tr><th>Dropped frames / bad msgs</th><td>${s.dropped} / ${s.bad_messages}</td></tr>
-      <tr><th>JPEG frames received</th><td>${s.jpeg_frames}</td></tr>
+      <tr><th>JPEG frames received (recording / preview)</th><td>${s.jpeg_frames} / ${esc(s.preview_frames)}</td></tr>
       <tr><th>Gestures</th><td>${gc}</td></tr>
       <tr><th>Last</th><td>${last}</td></tr>
       <tr><th>Session / storage</th><td>#${s.session} &nbsp; <code>${esc(s.blob_base)}</code></td></tr>
