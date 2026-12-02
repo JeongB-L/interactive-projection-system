@@ -102,12 +102,23 @@ class SlidePointerTest(unittest.TestCase):
     def test_wayland_uses_the_arrow_key_codes_only(self):
         os.environ["WAYLAND_DISPLAY"] = "wayland-0"
         sent = []
-        with mock.patch("shutil.which", return_value="/usr/bin/ydotool"):
+        with mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/ydotool" if n == "ydotool" else None):
             p = self.pointer()
         p._ydo = lambda *a: sent.append(a)
         p.apply({"kind": "move", "x": 1, "y": 1})
         self.swipe(p, "right")
         self.assertEqual([("key", "106:1", "106:0")], sent)
+
+    def test_wayland_prefers_wtype_when_installed(self):
+        os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+        with mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/wtype" if n == "wtype" else None):
+            p = self.pointer()
+        with mock.patch("subprocess.Popen") as popen:
+            p.apply({"kind": "move", "x": 1, "y": 1})
+            self.swipe(p, "right")
+            self.swipe(p, "left", after=agent.SLIDE_RETURN_GUARD_S)
+        self.assertEqual([["wtype", "-k", "Right"], ["wtype", "-k", "Left"]],
+                         [c.args[0] for c in popen.call_args_list])
 
 
 class SlidesWiringTest(unittest.TestCase):

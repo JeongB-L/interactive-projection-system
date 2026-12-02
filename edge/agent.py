@@ -285,8 +285,17 @@ class SlidePointer(OsPointer):
 
     OPPOSITE = {"left": "right", "right": "left"}
 
+    # Key names for wtype, which presses keys through Wayland itself (no root daemon, unlike ydotool).
+    WTYPE_KEYS = {"left": "Left", "right": "Right"}
+
     def __init__(self, reverse=False, clock=time.monotonic):
-        super().__init__()
+        import shutil
+        # On Wayland prefer wtype: Debian Trixie (the Pi's OS) has no ydotool package. Fall back to OsPointer otherwise.
+        self.wtype = bool(os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("wtype"))
+        if self.wtype:
+            self.wayland = True
+        else:
+            super().__init__()
         self.reverse = reverse  # True: swipe left = next slide
         self.clock = clock
         self.last_dir, self.last_t = None, 0.0
@@ -303,6 +312,11 @@ class SlidePointer(OsPointer):
         self.last_dir, self.last_t = d, now
         key = self.OPPOSITE[d] if self.reverse else d
         print("slides: swipe %s -> %s arrow" % (d, key), flush=True)
+        if self.wtype:
+            import subprocess
+            subprocess.Popen(["wtype", "-k", self.WTYPE_KEYS[key]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
         super().apply({"kind": "swipe", "detail": key})
 
 
@@ -661,7 +675,7 @@ def main():
     ap.add_argument("--replay", help="events.ndjson recorded by the hub")
     ap.add_argument("--os-pointer", action="store_true", help="inject real OS mouse events (needs pyautogui)")
     ap.add_argument("--slides", action="store_true", help="slideshow control: only left / right swipes press the "
-                    "arrow keys; no mouse movement or clicks (needs pyautogui, or ydotool on Wayland)")
+                    "arrow keys; no mouse movement or clicks (needs pyautogui, or wtype / ydotool on Wayland)")
     ap.add_argument("--slides-reverse", action="store_true", help="slides mode with swipe LEFT for the next slide")
     ap.add_argument("--touch-device", default="", help="send pinches as real touches to this virtual touchscreen "
                     "(e.g. /dev/virtual_touchscreen); makes clicks work in any page, external websites included")

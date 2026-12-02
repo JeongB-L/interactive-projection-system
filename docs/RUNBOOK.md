@@ -95,7 +95,7 @@ Then start the slideshow full screen. `python ips.py stop` ends it.
 - After a swipe, the same direction is ignored for 1 s and the opposite one (your hand coming back) for 1.5 s.
 - For a talk, `"gesture_source": "hub"` in `config.json` is the stricter choice: a swipe then needs an open palm moving fast.
   With `"edge"` (Johnny's engine) a quick move without an open palm may also count.
-- On the Pi (Wayland) it uses `ydotool`, which is not yet tried on this hardware. Not tested with real hands anywhere.
+- On the Pi (Wayland) it presses keys with `wtype` (`sudo apt install wtype`; Debian Trixie has no `ydotool` package). No root daemon is needed. Falls back to `ydotool` if `wtype` is missing. Not tested with real hands anywhere.
 
 ## Who can reach the hub (security)
 
