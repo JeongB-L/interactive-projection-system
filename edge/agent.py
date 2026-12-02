@@ -662,6 +662,9 @@ def run_camera(link, args):
     # never works on a stale image. "picamera2" = Pi CSI cameras, "opencv" = USB / V4L2 cameras.
     Camera = camera_class()
     backend = "picamera2" if args.source == "picamera" else "opencv"
+    if backend == "picamera2" and getattr(args, "sensor_mode", "full") == "full":
+        from motion_bridge import full_fov_camera
+        Camera = full_fov_camera(Camera)  # whole sensor instead of libcamera's default (a center crop on the imx708)
     cams = []
     trackers = []
     try:
@@ -769,6 +772,9 @@ def main():
     ap.add_argument("--mirror", action="store_true", help="flip the camera image horizontally (calibration normally makes this unnecessary)")
     ap.add_argument("--exposure-us", type=int, default=None, help="Pi camera manual exposure in microseconds (e.g. 5000 for fast motion)")
     ap.add_argument("--gain", type=float, default=None, help="Pi camera analogue gain when --exposure-us is used")
+    ap.add_argument("--sensor-mode", choices=["full", "auto"], default="full",
+                    help="Pi camera sensor mode: full = whole field of view (binned); auto = libcamera's choice, which "
+                    "for small pictures on the Camera Module 3 is a center crop (~2/3 of the view)")
     ap.add_argument("--two-hands", action="store_true", help="synthetic source only: add a two-hand zoom to the scripted routine")
     args = ap.parse_args()
     args.slides = args.slides or args.slides_reverse
