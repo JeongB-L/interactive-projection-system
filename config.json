@@ -49,7 +49,7 @@
   },
   // Apps shown in the launcher. 'url' may be a page served by the hub (/apps/...) or any web address.
   "apps": [
-    { "id": "browser", "name": "Browser", "url": "https://en.wikipedia.org", "needs_internet": true },
+    { "id": "browser", "name": "Browser", "url": "https://www.google.com/webhp?igu=1", "needs_internet": true },
     { "id": "ai", "name": "AI chat", "url": "/apps/ai.html", "needs_internet": true },
     { "id": "snake", "name": "Snake", "url": "/apps/snake.html", "needs_internet": false }
   ]
