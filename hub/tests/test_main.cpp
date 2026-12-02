@@ -14,6 +14,7 @@
 
 #include "hub.hpp"
 #include <thread>
+#include "camview.hpp"
 #include "gesture.hpp"
 #include "storage.hpp"
 
@@ -959,4 +960,93 @@ TEST(click_steady_with_no_rewind_changes_nothing_but_the_hold) {
 	ClickSteady cs(c);
 	auto out = cs.filter({gst("move", 500, 300, 0), gst("move", 540, 350, 200), gst("down", 540, 350, 200)});
 	CHECK(out.back().x == 540 && out.back().y == 350);
+}
+
+// ---- camera view: live preview, coverage of the projected screen, the panel toggle ----------------------------
+
+// Camera sees only the bottom half of the screen: camera (x, y) -> screen (x, 0.5 + 0.5 y).
+static Homography bottom_half() { Homography h; h.h = {1, 0, 0, 0, 0.5, 0.5, 0, 0, 1}; return h; }
+
+TEST(inverse_homography_undoes_the_mapping) {
+	Homography h;
+	h.h = {0.7770826, -0.1030116, 0.1640197, 0.1745528, 0.7216319, 0.3096977, -0.0061672, -0.0995811, 1.0};
+	Homography inv;
+	CHECK(invert_homography(h, inv));
+	for (Vec2 p : {Vec2{0.1, 0.2}, Vec2{0.9, 0.7}, Vec2{0.5, 0.5}}) {
+		Vec2 q = inv.apply(h.apply(p));
+		CHECK(std::fabs(q.x - p.x) < 1e-9 && std::fabs(q.y - p.y) < 1e-9);
+	}
+	Homography singular;
+	singular.h = {1, 2, 3, 2, 4, 6, 0, 0, 1};
+	CHECK(!invert_homography(singular, inv));
+}
+
+TEST(coverage_of_a_camera_that_sees_everything) {
+	Homography zoom;  // camera 0.2..0.8 covers the whole screen
+	zoom.h = {1.0 / 0.6, 0, -0.2 / 0.6, 0, 1.0 / 0.6, -0.2 / 0.6, 0, 0, 1};
+	ViewCoverage v = view_coverage(zoom);
+	CHECK(v.screen_seen > 0.999);
+	for (double e : v.edges) CHECK(e > 0.999);
+	CHECK(v.corners[0] && std::fabs(v.corners[0]->x - 0.2) < 1e-9 && std::fabs(v.corners[0]->y - 0.2) < 1e-9);
+	CHECK(v.corners[2] && std::fabs(v.corners[2]->x - 0.8) < 1e-9 && std::fabs(v.corners[2]->y - 0.8) < 1e-9);
+	CHECK(coverage_summary(v) == "camera sees 100% of the screen; all edges visible");
+}
+
+TEST(coverage_reports_an_unseen_top_edge_and_puts_the_corners_outside_the_image) {
+	ViewCoverage v = view_coverage(bottom_half());
+	CHECK(std::fabs(v.screen_seen - 0.5) < 0.02);
+	CHECK(v.edges[0] < 0.01 && v.edges[2] > 0.99);                // top unseen, bottom seen
+	CHECK(v.edges[1] > 0.45 && v.edges[1] < 0.55);                // right edge: its lower half
+	CHECK(v.corners[0] && std::fabs(v.corners[0]->y + 1) < 1e-9);  // screen top-left is above the camera image
+	CHECK(v.corner_seen[0] < 0.01 && v.corner_seen[1] < 0.01);    // top corners: a good place for the panel
+	CHECK(v.corner_seen[2] > 0.99 && v.corner_seen[3] > 0.99);
+	std::string s = coverage_summary(v);
+	CHECK(s.find("sees 50%") != std::string::npos);
+	CHECK(s.find("not visible: top edge") != std::string::npos);
+	CHECK(s.find("partly visible: right, left edges") != std::string::npos);
+}
+
+TEST(preview_frames_are_kept_in_memory_but_never_recorded) {
+	AutoCalibFixture f;
+	CHECK(f.hub->camera_jpeg(0) == nullptr);
+	const uint8_t a[] = {0xff, 0xd8, 1, 2}, b[] = {0xff, 0xd8, 3};
+	f.hub->on_preview(0, a, sizeof a);
+	f.hub->on_preview(0, b, sizeof b);  // the newest replaces the older one
+	auto img = f.hub->camera_jpeg(0);
+	CHECK(img && *img == std::string("\xff\xd8\x03", 3));
+	CHECK(f.hub->camera_jpeg(1) == nullptr);
+	json s = f.hub->status();
+	CHECK(s["preview_frames"] == 2 && s["jpeg_frames"] == 0);
+	CHECK(f.hub->camera_info()["cams"]["0"]["preview"]["bytes"] == 3);
+	f.hub->edge_closed();  // the agent left: no stale picture is served as if it were live
+	CHECK(f.hub->camera_jpeg(0) == nullptr);
+}
+
+TEST(camera_info_describes_the_calibrated_view) {
+	HubFixture f("hub");
+	CHECK(f.hub->camera_info()["cams"].empty());
+	std::string err;
+	CHECK(f.hub->calibrate_set(0, json(bottom_half().h), err));
+	json c = f.hub->camera_info()["cams"]["0"];
+	CHECK(c["calibrated"] == true && c["h"].size() == 9 && c["h_inv"].size() == 9);
+	CHECK(c["corners"].size() == 4 && std::fabs(c["corners"][0][1].get<double>() + 1) < 1e-9);
+	CHECK(c["edges"]["top"].get<double>() < 0.01 && c["edges"]["bottom"].get<double>() > 0.99);
+	CHECK(c["corner_seen"]["tl"].get<double>() < 0.01 && c["corner_seen"]["br"].get<double>() > 0.99);
+	CHECK(c["summary"].get<std::string>().find("50%") != std::string::npos);
+	CHECK(f.hub->camera_info()["screen"] == json::array({1000, 500}));
+}
+
+TEST(camera_view_toggle_reaches_the_displays_and_new_pages) {
+	HubFixture f("hub");
+	CHECK(f.hub->set_camera_view(json::object()) == true);  // no "show": toggle
+	CHECK(f.all.back()["t"] == "camera_view" && f.all.back()["show"] == true);
+	CHECK(f.hub->set_camera_view({{"show", true}}) == true);
+	CHECK(f.hub->set_camera_view(json::object()) == false);
+	CHECK(f.hub->set_camera_view({{"show", "yes"}}) == true);  // not a boolean: treated as a toggle
+	std::vector<json> got;  // a page that (re)loads is told the current state
+	f.hub->add_display([&got](const std::string &m) { got.push_back(json::parse(m)); return true; });
+	bool told = false;
+	for (auto &m : got) told = told || (m["t"] == "camera_view" && m["show"] == true);
+	CHECK(told);
+	CHECK(f.hub->status()["camera_view"] == true);
 }

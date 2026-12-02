@@ -76,6 +76,8 @@ namespace ips
 		// cursor at that edge (like a mouse at the edge of a monitor) instead of sending it far off-screen.
 		Vec2 to_px(int cam, Vec2 norm) const;
 		bool calibrated(int cam) const { return hs_.count(cam) > 0; }
+		const Homography *get(int cam) const { auto it = hs_.find(cam); return it == hs_.end() ? nullptr : &it->second; }
+		const std::map<int, Homography> &all() const { return hs_; }
 		void set(int cam, const Homography &h) { hs_[cam] = h; }
 		void clear() { hs_.clear(); }
 		json to_json() const;		   // save calibration

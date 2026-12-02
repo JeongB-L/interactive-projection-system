@@ -7,8 +7,8 @@ Hub: `http://<laptop>:8080`. Everything below is a WebSocket at `ws://<laptop>:8
 
 | Path | Peer | Direction |
 |---|---|---|
-| `/edge` | Pi agent | agent → hub: hello, hands, frames, calib_pattern, calib_result. hub → agent: hello_ack, action (only if `os_pointer`), pong, calib_capture, calib_cancel |
-| `/display` | projected page (browser on the Pi) | hub → page: content, action, calib, calib_pattern, brightness, hb |
+| `/edge` | Pi agent | agent → hub: hello, hands, frames, previews, calib_pattern, calib_result. hub → agent: hello_ack, action (only if `os_pointer`), pong, calib_capture, calib_cancel |
+| `/display` | projected page (browser on the Pi) | hub → page: content, action, calib, calib_pattern, brightness, camera_view, hb |
 
 ## Pi agent → hub (`/edge`)
 
@@ -41,6 +41,12 @@ One message per camera per frame (about 30/s per camera):
   Coordinates are normalized like the landmarks. Hubs and recordings that do not know the field ignore it.
 
 Optional JPEG frame (binary WebSocket message): `[1 byte camera index][JPEG bytes]`. The hub stores these only when `record.frames` is true in `config.json`.
+
+Live preview (binary WebSocket message, camera view panel): `[0x80 | camera index][JPEG bytes]`. Camera sources
+(`camera`, `picamera`, `video`) send about 5 per second (`--preview-fps`, 0 = off), 424 px wide (`--preview-width`),
+JPEG quality 60: exactly the image the hand tracker saw (after `--mirror`), with the detected hands drawn on it.
+The hub keeps only the newest one per camera, in memory; previews are never recorded, whatever `record.frames` says,
+and they are forgotten when the agent disconnects. (An older hub would treat them as frames of camera 128+.)
 
 `{"t":"ping","ts":N}` → `{"t":"pong","ts":N}`.
 
@@ -76,6 +82,7 @@ hub → agent  {"t":"calib_cancel","id":3}
 {"t":"calib_pattern","show":true,"grid":6,"markers":[...]}           cover the screen with the marker pattern
 {"t":"calib_pattern","show":false}
 {"t":"brightness","value":0.6}
+{"t":"camera_view","show":true}                                    show / hide the camera view panel (also sent on connect)
 {"t":"hb"}                                                        heartbeat, every second
 ```
 `x`,`y` are projector pixels in the display page's own coordinate system (the page reports its size with `POST /api/display_size`). `detail` is the swipe direction (`left|right|up|down`) or the zoom direction (`in|out`); the page passes them to the app as the `ips-swipe` / `ips-zoom` events.
@@ -96,6 +103,9 @@ The same `action` messages go to the agent when it said `os_pointer:true`, so a 
 | `POST /api/calibrate/pattern {"show":true,"grid":6,"markers":[...]}` | show / hide the pattern without measuring |
 | `POST /api/calibrate/start` · `/reset` | the older pinch-at-4-markers calibration · forget the calibration |
 | `POST /api/brightness {"value":0.5}` | dim the projected image |
+| `POST /api/camera_view {"show":true}` | show / hide the camera view panel on the projected page; `{}` toggles. Answers `{"ok":true,"show":bool}` |
+| `GET /api/camera` | camera view geometry, see below |
+| `GET /api/camera/0.jpg` | the newest preview of camera 0 (`image/jpeg`); 404 when there is none from the last 5 s |
 | `POST /api/display_size {"w":1920,"h":1080}` | sent by the display page |
 | `POST /api/ai {"prompt":"..."}` | ask the AI (key read from the hub's `.env`) |
 | `GET /api/sessions` · `GET /api/assets?kind=video_mjpeg` | what the database knows |
@@ -103,16 +113,35 @@ The same `action` messages go to the agent when it said `os_pointer:true`, so a 
 
 Static: `/ui/display.html`, `/status`, `/apps/*.html`.
 
+`GET /api/camera` (what the camera view panel draws; open like `/api/status`, it contains no picture):
+```json
+{"show":false,"screen":[1920,1080],
+ "cams":{"0":{"calibrated":true,"h":[9 numbers],"h_inv":[9 numbers],
+              "screen_seen":0.55,"edges":{"top":0.0,"right":0.4,"bottom":0.9,"left":0.3},
+              "corners":[[0.1,-0.6],[0.9,-0.5],[1.1,0.8],null],
+              "corner_seen":{"tl":0.0,"tr":0.0,"br":0.6,"bl":0.4},
+              "summary":"camera sees 55% of the screen; not visible: top edge; partly visible: right, left edges",
+              "preview":{"age_ms":120,"bytes":14800}}}}
+```
+- `h` is the calibration: normalized camera point (the landmarks' space, after `--mirror`) → fraction of the screen.
+  `h_inv` is its inverse: fraction of the screen → normalized camera point. Both row-major 3x3.
+- `screen_seen`: share of the screen's area inside the camera image. `edges`: share of each screen edge inside it.
+- `corners`: the screen's corners (top-left, top-right, bottom-right, bottom-left) in normalized camera coordinates;
+  values outside 0..1 are outside the camera image; `null` = at infinity.
+- `corner_seen`: share of a 30% x 30% box in each screen corner that the camera sees (the panel goes to the lowest).
+- An uncalibrated camera has only `calibrated:false`, `preview` and a `summary` saying so.
+
 ## Who may call what
 
 | Caller | Allowed |
 |---|---|
 | This computer (loopback) | everything |
-| Another machine, no token | `GET /api/status`, `GET /api/apps`, static pages, `POST /api/display_size`, `POST /api/home`, `POST /api/launch` of a configured app, the `/display` socket, the `/edge` socket (checked by the hello token when `IPS_TOKEN` is set) |
+| Another machine, no token | `GET /api/status`, `GET /api/apps`, `GET /api/camera`, static pages, `POST /api/display_size`, `POST /api/home`, `POST /api/camera_view`, `POST /api/launch` of a configured app, the `/display` socket, the `/edge` socket (checked by the hello token when `IPS_TOKEN` is set) |
 | Another machine **with** `X-IPS-Token: <IPS_TOKEN>` | everything |
 | Another machine, wrong or no token, sensitive call | HTTP 403 `{"ok":false,"error":"forbidden: ..."}` |
 
-Sensitive = `POST /api/shutdown`, `/api/ai`, every `/api/calibrate/...` call, `/api/brightness`, `/api/launch` with a URL that is not a configured app, `GET /api/sessions`, `GET /api/assets`.
+Sensitive = `POST /api/shutdown`, `/api/ai`, every `/api/calibrate/...` call, `/api/brightness`, `/api/launch` with a URL that is not a configured app, `GET /api/sessions`, `GET /api/assets`,
+`GET /api/camera/<n>.jpg` (a picture of the room).
 URLs under `/ui/` and `/apps/` can only name files inside the `ui/` folder; anything else is a 404.
 A malformed message on `/edge` is counted in `bad_messages` and skipped; it never closes the connection.
 Large messages may reach a client split into several WebSocket frames (normal; browsers and the agent's client reassemble them).

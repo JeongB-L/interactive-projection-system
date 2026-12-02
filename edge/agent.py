@@ -12,6 +12,8 @@
 #   presentations: left / right swipes press the arrow keys and nothing else happens.
 #   When the hub asks for it (`python3 ips.py calibrate auto`), it also runs the automatic surface calibration
 #   (edge/surface_calib.py): the projector shows a marker pattern and the camera measures where the picture is.
+#   For the camera view panel it also sends a few small preview images per second of what the tracker sees
+#   (--preview-fps, 0 = off); the hub keeps only the newest one in memory.
 # ---------------------------------------------------------------------------
 """Pi-side agent: produces hand landmarks and sends them to the hub.
 
@@ -215,6 +217,11 @@ class Link:
     # Send a camera JPEG as a binary message: one byte for the camera index, then the image bytes.
     def send_jpeg(self, cam, jpeg):
         self.ws.send_binary(bytes([cam]) + jpeg)
+
+    # Send a small live preview JPEG (camera view panel): like send_jpeg, but the first byte also has 0x80 set,
+    # which tells the hub to keep it in memory only and never record it.
+    def send_preview(self, cam, jpeg):
+        self.ws.send_binary(bytes([0x80 | (cam & 0x7F)]) + jpeg)
 
 
 # Turns hub actions into real operating-system mouse events.
@@ -517,6 +524,70 @@ class Progress:
             self.reset()
 
 
+# The bones of a MediaPipe hand (pairs of landmark indices), for drawing the skeleton on the preview.
+HAND_BONES = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11), (11, 12),
+              (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20))
+
+
+class Preview:
+    """Live camera view (--preview-fps): a few times a second, a small JPEG of exactly the image the hand tracker
+    saw (after --mirror) with the detected hands drawn on it, sent to the hub for the projected camera view panel.
+    Kept cheap so tracking is not slowed: only every 1/fps seconds per camera, and the image is shrunk BEFORE
+    drawing and encoding (about 1-2 ms on a Pi 5 for 424x240, i.e. well under 1 ms per tracked frame on average)."""
+
+    def __init__(self, fps=5.0, width=424, quality=60, clock=time.monotonic):
+        self.interval = 1.0 / fps if fps and fps > 0 else None
+        self.width, self.quality, self.clock = int(width), int(quality), clock
+        self.next_at = {}  # camera -> earliest time for its next preview
+        self.failed = False
+
+    # Is it time for this camera's next preview? (Also books the slot, so call it once per frame.)
+    def due(self, cam):
+        if self.interval is None or self.failed:
+            return False
+        now = self.clock()
+        if now < self.next_at.get(cam, 0.0):
+            return False
+        # Schedule from the previous slot (steady rate), but never let a long pause cause a burst of catch-up frames.
+        self.next_at[cam] = max(self.next_at.get(cam, now) + self.interval, now + self.interval / 2)
+        return True
+
+    # Shrink the image, draw the hands (landmarks are fractions of the image, so they fit any size), encode as JPEG.
+    def render(self, bgr, hands):
+        import cv2
+        h, w = bgr.shape[:2]
+        if w > self.width:
+            small = cv2.resize(bgr, (self.width, max(1, round(h * self.width / w))), interpolation=cv2.INTER_AREA)
+        else:
+            small = bgr.copy()  # never draw on the caller's frame
+        sh, sw = small.shape[:2]
+        for hand in hands:
+            pts = [(int(round(p[0] * sw)), int(round(p[1] * sh))) for p in hand.get("pts", [])]
+            if len(pts) < 21:
+                continue
+            for a, b in HAND_BONES:
+                cv2.line(small, pts[a], pts[b], (80, 220, 80), 1, cv2.LINE_AA)
+            for i, p in enumerate(pts):
+                cv2.circle(small, p, 3 if i in (4, 8) else 2, (40, 40, 240) if i in (4, 8) else (255, 255, 255), -1)
+        ok, jpg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+        return jpg.tobytes() if ok else None
+
+    # Send a preview of this frame if one is due. A preview problem must never stop tracking: report it once and stop
+    # sending previews.
+    def maybe_send(self, link, cam, bgr, hands):
+        if not self.due(cam):
+            return
+        try:
+            jpg = self.render(bgr, hands)
+            if jpg:
+                link.send_preview(cam, jpg)
+        except (WSClosed, OSError):
+            raise  # the connection is gone: let the normal reconnect logic handle it
+        except Exception as exc:
+            print("camera preview turned off after an error: %s" % exc, flush=True)
+            self.failed = True
+
+
 # Give one camera frame to the automatic surface calibration (does nothing unless a calibration is running).
 # A calibration problem must never stop hand tracking, so errors are reported and the calibration abandoned.
 def feed_calibration(args, cam, bgr, mirrored):
@@ -543,6 +614,7 @@ def run_video(link, args):
         raise SystemExit("cannot read image " + args.video)
     tracker = HandTracker(args.model, args.max_hands)
     progress = Progress()
+    preview = getattr(args, "preview", None)
     seq = 0
     read_since_rewind = 0  # frames read since the video last started from the beginning
     t_end = time.time() + args.seconds if args.seconds else None
@@ -569,6 +641,8 @@ def run_video(link, args):
             hands = tracker.process(rgb)
             track_ms = (time.perf_counter() - t0) * 1000
             link.send(attach_motion(args, hands_message(0, seq, ts, track_ms, hands), time.monotonic()))
+            if preview:
+                preview.maybe_send(link, 0, bgr, hands)
             seq += 1
             progress.add(bool(hands), track_ms)
             # Keep the chosen frame rate (never sleep a negative time if tracking is slower than that).
@@ -599,6 +673,7 @@ def run_camera(link, args):
         last_seq = [0] * len(cams)
         t_end = time.time() + args.seconds if args.seconds else None
         progress = Progress()
+        preview = getattr(args, "preview", None)
         last_frame_at = [time.monotonic()] * len(cams)
         warned_at = [0.0] * len(cams)
         while link.alive and (t_end is None or time.time() < t_end):
@@ -628,6 +703,9 @@ def run_camera(link, args):
                 hands = trackers[i].process(rgb)
                 track_ms = (time.perf_counter() - t0) * 1000
                 link.send(attach_motion(args, hands_message(i, seq[i], ts, track_ms, hands), frame_t))
+                # A small live preview for the camera view panel (a few per second; the tracker's own, flipped image).
+                if preview:
+                    preview.maybe_send(link, i, bgr, hands)
                 seq[i] += 1
                 progress.add(bool(hands), track_ms)
                 # Optionally also send the camera image so the hub can store video.
@@ -681,6 +759,9 @@ def main():
                     "(e.g. /dev/virtual_touchscreen); makes clicks work in any page, external websites included")
     ap.add_argument("--screen", default="1920x1080", help="projector size in pixels, for --touch-device")
     ap.add_argument("--send-frames", action="store_true", help="also send JPEG frames (the hub stores them if record.frames is true)")
+    ap.add_argument("--preview-fps", type=float, default=5.0, help="camera sources: send this many small preview "
+                    "images per second for the camera view panel (0 = off); never recorded")
+    ap.add_argument("--preview-width", type=int, default=424, help="width in pixels of those preview images")
     ap.add_argument("--device", default="pi5")
     ap.add_argument("--max-hands", type=int, choices=[1, 2], default=1,
                     help="hands to track per camera (1 = cursor only; 2 enables two-hand zoom but costs more CPU)")
@@ -704,6 +785,10 @@ def main():
     if args.source in ("camera", "picamera", "video"):
         from surface_calib import AutoCalibrator
         args.calib = AutoCalibrator(lambda msg: None, range(len(args.cam_list)))
+    # Live camera view: small preview images of what the tracker sees (sources with real images only).
+    args.preview = None
+    if args.source in ("camera", "picamera", "video") and args.preview_fps > 0:
+        args.preview = Preview(args.preview_fps, args.preview_width)
     # Map the chosen --source to the function that implements it.
     runner = {"synthetic": run_synthetic, "replay": run_replay, "camera": run_camera, "picamera": run_camera, "video": run_video}[args.source]
     # Connect and run; on connection failure wait 2 seconds and try again.
