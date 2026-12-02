@@ -48,6 +48,7 @@ namespace ips
 		std::string gesture_source = "hub"; // who decides gestures: "hub" (our C++ rules) or "edge" (Johnny's engine, run on the Pi)
 		std::vector<AppDef> apps;
 		std::string launcher_url = "/apps/launcher.html";
+		std::string decks_dir = "data/decks"; // PDF presentations served at /decks/... for the Slides app
 		static Config load(const std::string &path); // read config.json
 	};
 
@@ -88,6 +89,12 @@ namespace ips
 		void set_brightness(double b);				// dim the projected image (0..1)
 		// Camera view panel on the projected page: {"show": true|false}, or {} to toggle. Returns the new state.
 		bool set_camera_view(const json &msg);
+		// Slides mode (see docs/RUNBOOK.md "Slides mode"): while it is on, left / right swipes become arrow-key presses
+		// on the Pi (the agent's SlidePointer). `req` may hold "on" (the manual switch) and / or "deck" (the Slides app
+		// says a deck is / is no longer on screen; a deck turns slides mode on by itself and off again when it goes).
+		// Returns the new state, as in /api/status "slides".
+		json set_slides(const json &req);
+		void on_slides_state(const json &msg); // agent: what its keyboard output did with the last switch
 		void shutdown();							// flush recordings before exit
 
 		// --- queries ---
@@ -108,6 +115,9 @@ namespace ips
 		void save_calibration();
 		void calib_record(const std::map<int, Vec2> &sample); // store one marker's fingertip; solve after the 4th
 		void content_locked(const std::string &url);		// switch app (caller already holds the lock)
+		void apply_slides_locked(bool on, bool deck, bool automatic); // change slides mode and tell the agent + displays
+		json slides_json_locked() const;
+		bool presenting_locked() const { return slides_on_ && slides_deck_; } // a deck is shown: no cursor, no clicks
 		static double pct(std::vector<double> v, double p); // percentile helper for latency stats
 
 		Config cfg_;
@@ -129,6 +139,12 @@ namespace ips
 
 		std::string current_url_, current_app_; // what is on screen right now
 		double brightness_ = 1.0;
+
+		// slides mode: swipes -> arrow keys (on), a deck is on screen in the Slides app (deck), and whether the deck
+		// switched it on (auto: then leaving the deck switches it off again; the manual switch never does that)
+		bool slides_on_ = false, slides_deck_ = false, slides_auto_ = false;
+		json slides_agent_ = nullptr; // the agent's last "slides_state" report
+		uint64_t slides_suppressed_ = 0; // cursor moves / pinches dropped while a deck was shown
 
 		// calibration state: which marker we are on, and the fingertip samples collected so far
 		int calib_step_ = -1;							 // -1 = not calibrating

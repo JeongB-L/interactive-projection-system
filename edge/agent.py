@@ -8,8 +8,9 @@
 #     replay     re-send a recording the hub made earlier
 #     camera / picamera  real cameras + MediaPipe hand tracking (written but not yet tested on hardware)
 #   It can also turn the hub's actions into real OS mouse events (--os-pointer) so any window
-#   on the Pi, such as a real web browser, can be controlled by gestures. --slides is the narrow version for
-#   presentations: left / right swipes press the arrow keys and nothing else happens.
+#   on the Pi, such as a real web browser, can be controlled by gestures. Slides mode is the narrow version for
+#   presentations: left / right swipes press the arrow keys and nothing else happens. The hub switches it on and off
+#   at runtime (launcher tile, Slides app, POST /api/slides); --slides only makes the agent start with it on.
 #   When the hub asks for it (`python3 ips.py calibrate auto`), it also runs the automatic surface calibration
 #   (edge/surface_calib.py): the projector shows a marker pattern and the camera measures where the picture is.
 #   For the camera view panel it also sends a few small preview images per second of what the tracker sees
@@ -147,21 +148,25 @@ class Link:
         self.args = args
         host, port = args.hub.split(":")
         self.ws = WS(host, int(port), "/edge")
-        # First message: who we are, which cameras we have, and whether we want real OS mouse events.
+        # First message: who we are, which cameras we have, whether we turn actions into real touches / mouse
+        # events (os_pointer), and whether slides mode is on (--slides, or switched on by the hub before a reconnect).
         hello = {"t": "hello", "device": args.device, "source": args.source,
-                 "cameras": list(range(len(args.cam_list))), "os_pointer": bool(args.os_pointer or args.touch_device or getattr(args, "slides", False)),
-                 "token": os.environ.get("IPS_TOKEN", "")}
+                 "cameras": list(range(len(args.cam_list))), "os_pointer": bool(args.os_pointer or args.touch_device),
+                 "slides": bool(getattr(args, "slides", False)), "token": os.environ.get("IPS_TOKEN", "")}
         self.ws.send_text(json.dumps(hello))
-        self.pointer = None
-        if getattr(args, "slides", False):
-            self.pointer = SlidePointer(reverse=args.slides_reverse)
-            print("slides mode: swipe left / right presses the arrow keys; the mouse is not touched", flush=True)
-        elif args.touch_device:
+        # The normal output (real touches, real mouse, or nothing) and the slides-mode output (arrow keys, made when
+        # first needed). `pointer` is the one in use; the hub switches between them with {"t":"slides","on":...}.
+        self.normal_pointer = None
+        if args.touch_device:
             w, h = (int(v) for v in args.screen.lower().split("x"))
-            self.pointer = TouchPointer(args.touch_device, w, h)
+            self.normal_pointer = TouchPointer(args.touch_device, w, h)
             print("clicks go to the virtual touchscreen %s (screen %dx%d)" % (args.touch_device, w, h), flush=True)
         elif args.os_pointer:
-            self.pointer = OsPointer()
+            self.normal_pointer = OsPointer()
+        self.slide_pointer = None
+        self.pointer = self.normal_pointer
+        if getattr(args, "slides", False):
+            self.set_slides(True)
         self.alive = True
         # Automatic surface calibration reports through whichever connection is current (the agent reconnects).
         calib = getattr(args, "calib", None)
@@ -183,7 +188,13 @@ class Link:
                         self.pointer.apply(m)
                     except OSError as e:  # e.g. the touchscreen module was unloaded: keep tracking, stop injecting
                         print("pointer output failed, turning it off:", e, flush=True)
+                        if self.pointer is self.slide_pointer:
+                            self.slide_pointer = None
+                        else:
+                            self.normal_pointer = None
                         self.pointer = None
+                elif m.get("t") == "slides":
+                    self.send(self.set_slides(m.get("on") is True))
                 elif m.get("t") == "calib_capture":
                     self.start_calibration(m)
                 elif m.get("t") == "calib_cancel" and getattr(self.args, "calib", None) is not None:
@@ -193,6 +204,31 @@ class Link:
                     print("hub error:", m.get("error"), flush=True)
         except (WSClosed, OSError):
             self.alive = False
+
+    # Slides mode on / off: swap the output between the normal pointer and the arrow-key SlidePointer. Returns the
+    # "slides_state" report for the hub (shown on its status page), e.g. when no key-pressing tool is installed.
+    def set_slides(self, on):
+        error = ""
+        if on and self.slide_pointer is None:
+            try:
+                self.slide_pointer = SlidePointer(reverse=getattr(self.args, "slides_reverse", False))
+            except (Exception, SystemExit) as exc:  # no wtype / ydotool / pyautogui: report it, keep tracking
+                error = "cannot press keys: %s" % exc
+                print("slides mode unavailable:", error, flush=True)
+        want = self.slide_pointer if on and self.slide_pointer is not None else self.normal_pointer
+        if want is not self.pointer:
+            if self.pointer is not None and self.pointer is self.normal_pointer:
+                try:
+                    self.pointer.apply({"kind": "hide"})  # lift a touch that is still down
+                except OSError:
+                    pass
+            self.pointer = want
+            print("slides mode ON: swipe left / right presses the arrow keys (%s); no clicks" % want.keys
+                  if want is not None and want is self.slide_pointer else "slides mode OFF", flush=True)
+        active = self.pointer is not None and self.pointer is self.slide_pointer
+        self.args.slides = active  # a reconnect tells the hub (hello "slides")
+        return {"t": "slides_state", "on": active, "ok": active == bool(on),
+                "keys": self.slide_pointer.keys if self.slide_pointer is not None else "", "error": error}
 
     # The hub asked for an automatic surface calibration. Sources without camera images (synthetic, replay) and
     # machines without the ArUco module answer at once with a clear failure instead of leaving the pattern up.
@@ -303,6 +339,7 @@ class SlidePointer(OsPointer):
             self.wayland = True
         else:
             super().__init__()
+        self.keys = "wtype" if self.wtype else ("ydotool" if self.wayland else "pyautogui")  # how keys are pressed
         self.reverse = reverse  # True: swipe left = next slide
         self.clock = clock
         self.last_dir, self.last_t = None, 0.0
@@ -755,8 +792,9 @@ def main():
     ap.add_argument("--seconds", type=float, default=0, help="0 = run until stopped")
     ap.add_argument("--replay", help="events.ndjson recorded by the hub")
     ap.add_argument("--os-pointer", action="store_true", help="inject real OS mouse events (needs pyautogui)")
-    ap.add_argument("--slides", action="store_true", help="slideshow control: only left / right swipes press the "
-                    "arrow keys; no mouse movement or clicks (needs pyautogui, or wtype / ydotool on Wayland)")
+    ap.add_argument("--slides", action="store_true", help="start in slides mode: only left / right swipes press the "
+                    "arrow keys; no mouse movement or clicks (needs wtype on Wayland, else pyautogui). The hub can "
+                    "switch it on / off at any time (POST /api/slides)")
     ap.add_argument("--slides-reverse", action="store_true", help="slides mode with swipe LEFT for the next slide")
     ap.add_argument("--touch-device", default="", help="send pinches as real touches to this virtual touchscreen "
                     "(e.g. /dev/virtual_touchscreen); makes clicks work in any page, external websites included")
@@ -778,8 +816,6 @@ def main():
     ap.add_argument("--two-hands", action="store_true", help="synthetic source only: add a two-hand zoom to the scripted routine")
     args = ap.parse_args()
     args.slides = args.slides or args.slides_reverse
-    if args.slides and (args.os_pointer or args.touch_device):
-        ap.error("--slides cannot be combined with --os-pointer or --touch-device")
     args.cam_list = args.cams
     # Johnny's motion engine: one per camera, run on every source so the hub can use or compare its events.
     args.bridge = None

@@ -17,6 +17,7 @@
 #include "camview.hpp"
 #include "gesture.hpp"
 #include "storage.hpp"
+#include "slides.hpp"
 
 using namespace ips;
 // Counters for the final summary: failed checks and total checks run.
@@ -1049,4 +1050,325 @@ TEST(camera_view_toggle_reaches_the_displays_and_new_pages) {
 	for (auto &m : got) told = told || (m["t"] == "camera_view" && m["show"] == true);
 	CHECK(told);
 	CHECK(f.hub->status()["camera_view"] == true);
+}
+
+// ============================================================================================
+// Slides mode (runtime switch, deck presenting) and the Slides app's link conversion (slides.hpp)
+// ============================================================================================
+
+// A hub in "edge" mode with a fake agent; `os_pointer` = the agent drives real touches / mouse events.
+struct SlidesFixture : HubFixture {
+	std::vector<json> to_edge;
+	explicit SlidesFixture(bool os_pointer = false, bool agent_slides = false) : HubFixture("edge") { connect(os_pointer, agent_slides); }
+	void connect(bool os_pointer, bool agent_slides) {
+		json hello = {{"t", "hello"}, {"device", "test"}, {"source", "picamera"}, {"os_pointer", os_pointer}};
+		if (agent_slides) hello["slides"] = true;
+		hub->edge_connected(hello, [this](const std::string &m) { to_edge.push_back(json::parse(m)); return true; });
+	}
+	std::vector<json> edge_of(const std::string &t) const {
+		std::vector<json> v;
+		for (auto &m : to_edge) if (m.value("t", "") == t) v.push_back(m);
+		return v;
+	}
+	json last_display(const std::string &t) const {
+		for (auto it = all.rbegin(); it != all.rend(); ++it) if (it->value("t", "") == t) return *it;
+		return nullptr;
+	}
+	void event(const char *e, double x = 0.5) { hub->on_hands(hands_msg(0, {pose_hand(false, x, 0.5, .95f)}, motion_of({m_hand(1, x, 0.5)}, {m_event(e)}))); }
+	void move(double x) { hub->on_hands(hands_msg(0, {pose_hand(false, x, 0.5, .95f)}, motion_of({m_hand(1, x, 0.5)}))); }
+};
+
+TEST(slides_mode_is_off_by_default_and_the_agent_is_told_on_connect) {
+	SlidesFixture f;
+	CHECK(f.hub->status()["slides"]["on"] == false);
+	auto s = f.edge_of("slides");
+	CHECK(s.size() == 1 && s[0]["on"] == false);           // the agent learns the hub's setting right after hello_ack
+	CHECK(f.last_display("slides")["on"] == false);         // a display learns it when it connects
+}
+
+TEST(slides_mode_switches_at_runtime_and_tells_agent_and_displays) {
+	SlidesFixture f;
+	json st = f.hub->set_slides({{"on", true}});
+	CHECK(st["on"] == true && st["auto"] == false && st["presenting"] == false);
+	CHECK(f.edge_of("slides").back()["on"] == true);
+	CHECK(f.last_display("slides")["on"] == true);
+	CHECK(f.hub->status()["slides"]["on"] == true);
+	size_t n = f.edge_of("slides").size();
+	f.hub->set_slides({{"on", true}});                      // no change: nothing re-sent
+	CHECK(f.edge_of("slides").size() == n);
+	f.hub->set_slides({{"on", false}});
+	CHECK(f.edge_of("slides").back()["on"] == false && f.hub->status()["slides"]["on"] == false);
+	f.hub->set_slides({{"on", "yes"}});                     // not a boolean: ignored
+	CHECK(f.hub->status()["slides"]["on"] == false);
+}
+
+TEST(slides_mode_forwards_only_swipes_to_the_agent) {
+	SlidesFixture f;                                        // an agent WITHOUT os_pointer: normally gets no actions
+	f.event("SWIPE_RIGHT");
+	CHECK(f.edge_of("action").empty());
+	f.hub->set_slides({{"on", true}});
+	f.move(0.3);
+	f.event("PINCH_START", 0.3);
+	f.event("PINCH_END", 0.3);
+	f.event("SWIPE_RIGHT", 0.3);
+	auto acts = f.edge_of("action");
+	CHECK(acts.size() == 1 && acts[0]["kind"] == "swipe" && acts[0]["detail"] == "right");
+	CHECK(f.count("down") == 1 && f.count("swipe") == 2);   // not presenting a deck: the display still gets everything
+}
+
+TEST(slides_mode_lets_the_display_click_when_the_agent_normally_touches) {
+	SlidesFixture f(true);                                  // agent with a touchscreen / OS pointer
+	f.event("PINCH_START");
+	CHECK(f.first("down") && f.first("down")->value("os", false) == true);  // normal: the touch clicks, not the page
+	f.event("PINCH_END");
+	f.hub->set_slides({{"on", true}});
+	size_t sent = f.to_edge.size();
+	f.actions.clear();
+	f.event("PINCH_START");
+	CHECK(f.first("down") && !f.first("down")->contains("os"));  // the agent only presses arrows now: the page clicks
+	CHECK(f.to_edge.size() == sent);                        // and the pinch is not sent to the agent
+}
+
+TEST(a_shown_deck_turns_slides_on_hides_the_cursor_and_drops_pinches) {
+	SlidesFixture f;
+	json st = f.hub->set_slides({{"deck", true}});
+	CHECK(st["on"] == true && st["deck"] == true && st["auto"] == true && st["presenting"] == true);
+	CHECK(f.last_display("slides")["deck"] == true);
+	CHECK(!f.actions.empty() && f.actions.back()["kind"] == "hide");  // cursor taken off the slides
+	f.actions.clear();
+	f.move(0.2);
+	f.move(0.7);
+	f.event("PINCH_START", 0.7);
+	f.event("PINCH_END", 0.7);
+	f.event("ZOOM_IN", 0.7);
+	CHECK(f.count("move") == 0 && f.count("down") == 0 && f.count("up") == 0 && f.count("zoom") == 0);
+	CHECK(f.hub->status()["slides"]["suppressed"].get<int>() >= 3);
+	f.event("SWIPE_LEFT", 0.7);
+	CHECK(f.count("swipe") == 1);
+	CHECK(f.edge_of("action").size() == 1 && f.edge_of("action")[0]["detail"] == "left");
+}
+
+TEST(leaving_the_deck_switches_off_what_the_deck_switched_on) {
+	SlidesFixture f;
+	f.hub->set_slides({{"deck", true}});
+	f.hub->set_slides({{"deck", false}});
+	CHECK(f.hub->status()["slides"]["on"] == false);
+	f.hub->set_slides({{"deck", true}});
+	f.hub->home();                                          // any app change (home gesture, Home button, launch) ends the deck
+	json s = f.hub->status()["slides"];
+	CHECK(s["on"] == false && s["deck"] == false);
+	CHECK(f.edge_of("slides").back()["on"] == false);
+	f.actions.clear();
+	f.move(0.3);
+	CHECK(f.count("move") == 1);                            // the cursor is back
+}
+
+TEST(a_manual_slides_switch_survives_the_deck) {
+	SlidesFixture f;
+	f.hub->set_slides({{"on", true}});
+	f.hub->set_slides({{"deck", true}});
+	CHECK(f.hub->status()["slides"]["auto"] == false);
+	f.hub->home();
+	json s = f.hub->status()["slides"];
+	CHECK(s["on"] == true && s["deck"] == false && s["presenting"] == false);
+	// Switching it off by hand while a deck is shown brings the cursor back.
+	f.hub->set_slides({{"deck", true}});
+	f.hub->set_slides({{"on", false}});
+	f.actions.clear();
+	f.move(0.3);
+	CHECK(f.count("move") == 1);
+}
+
+TEST(the_open_palm_home_gesture_still_leaves_a_deck) {
+	SlidesFixture f;
+	CHECK(f.hub->launch("/apps/slides.html"));
+	f.hub->set_slides({{"deck", true}});
+	Hand palm = pose_hand(true, 0.5, 0.5, .95f);
+	auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(1250);
+	while (std::chrono::steady_clock::now() < end) {
+		f.hub->on_hands(hands_msg(0, {palm}, motion_of({m_hand(1, 0.5, 0.5)})));
+		std::this_thread::sleep_for(std::chrono::milliseconds(33));
+	}
+	CHECK(f.count("home") == 1);
+	json s = f.hub->status();
+	CHECK(s["app"] == "launcher" && s["slides"]["on"] == false);
+}
+
+TEST(an_agent_started_with_slides_switches_slides_mode_on) {
+	SlidesFixture f(false, true);
+	CHECK(f.hub->status()["slides"]["on"] == true);
+	CHECK(f.edge_of("slides").back()["on"] == true);
+	f.hub->set_slides({{"on", false}});
+	f.hub->edge_closed();
+	f.to_edge.clear();
+	f.connect(false, false);                                // reconnecting without it keeps the hub's choice (off)
+	CHECK(f.hub->status()["slides"]["on"] == false && f.edge_of("slides").back()["on"] == false);
+	f.hub->set_slides({{"on", true}});
+	f.hub->edge_closed();
+	f.to_edge.clear();
+	f.connect(false, false);                                // ...and on: the agent is switched on again
+	CHECK(f.edge_of("slides").back()["on"] == true);
+}
+
+TEST(the_agents_slides_report_is_kept_cleaned_for_the_status_page) {
+	SlidesFixture f;
+	f.hub->set_slides({{"on", true}});
+	CHECK(f.hub->status()["slides"]["agent"].is_null());   // waiting for the agent
+	f.hub->on_slides_state({{"t", "slides_state"}, {"on", true}, {"ok", true}, {"keys", "wtype"}, {"evil", 1}});
+	json a = f.hub->status()["slides"]["agent"];
+	CHECK(a["ok"] == true && a["keys"] == "wtype" && !a.contains("evil"));
+	f.hub->on_slides_state({{"t", "slides_state"}, {"on", 5}, {"error", std::string(1000, 'x')}});
+	a = f.hub->status()["slides"]["agent"];
+	CHECK(a["on"] == false && a["ok"] == false && a["error"].get<std::string>().size() == 300);
+}
+
+// ---- link conversion ----
+
+TEST(google_slides_links_become_the_embed_player) {
+	const std::string want = "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/embed?start=false&loop=false&delayms=60000";
+	for (const char *in : {"https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/edit?usp=sharing",
+						   "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/edit",
+						   "  https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/present?usp=sharing \n",
+						   "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/view",
+						   "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/preview",
+						   "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/",
+						   "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx",
+						   "docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/edit",
+						   "https://docs.google.com/presentation/u/1/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/edit",
+						   "https://docs.google.com/a/school.edu/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/edit",
+						   "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/embed?start=true&loop=true"}) {
+		SlidesLink l = slides_link(in);
+		CHECK(l.ok && l.kind == "google_slides");
+		CHECK(l.url == want);
+		if (l.url != want) std::printf("    got %s for %s\n", l.url.c_str(), in);
+	}
+	SlidesLink at = slides_link("https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp_-QrStUvWx/edit#slide=id.g12ab_0_5");
+	CHECK(at.url == want + "&slide=id.g12ab_0_5");          // starts on the slide that was open
+	CHECK(!at.note.empty());                                // advice: share publicly / publish
+}
+
+TEST(published_google_slides_use_the_published_embed) {
+	SlidesLink l = slides_link("https://docs.google.com/presentation/d/e/2PACX-1vQabcdefghijklmnop/pub?start=false&loop=false&delayms=3000");
+	CHECK(l.ok && l.kind == "google_slides_published");
+	CHECK(l.url == "https://docs.google.com/presentation/d/e/2PACX-1vQabcdefghijklmnop/embed?start=false&loop=false&delayms=60000");
+	SlidesLink code = slides_link("<iframe src=\"https://docs.google.com/presentation/d/e/2PACX-1vQabcdefghijklmnop/embed?start=false&amp;loop=false\" frameborder=\"0\" width=\"960\" height=\"569\" allowfullscreen=\"true\"></iframe>");
+	CHECK(code.ok && code.kind == "google_slides_published" && code.url == l.url);  // a pasted embed code works too
+}
+
+TEST(google_drive_files_use_the_drive_preview) {
+	CHECK(slides_link("https://drive.google.com/file/d/1ZyXwVuTsRqPoNmLk/view?usp=sharing").url == "https://drive.google.com/file/d/1ZyXwVuTsRqPoNmLk/preview");
+	CHECK(slides_link("https://drive.google.com/open?id=1ZyXwVuTsRqPoNmLk").url == "https://drive.google.com/file/d/1ZyXwVuTsRqPoNmLk/preview");
+}
+
+TEST(onedrive_and_sharepoint_links_become_embed_links) {
+	SlidesLink v = slides_link("https://onedrive.live.com/view.aspx?resid=ABC123!456&authkey=!XyZ&cid=99");
+	CHECK(v.ok && v.kind == "onedrive" && v.url == "https://onedrive.live.com/embed?resid=ABC123!456&authkey=!XyZ&em=2");
+	CHECK(slides_link("https://onedrive.live.com/redir?resid=ABC123!456&authkey=!XyZ&ithint=file%2cpptx").url ==
+		  "https://onedrive.live.com/embed?resid=ABC123!456&authkey=!XyZ&em=2");
+	SlidesLink e = slides_link("<iframe src=\"https://onedrive.live.com/embed?resid=ABC123%21456&amp;authkey=%21XyZ&amp;em=2&amp;wdAr=1.77\" width=\"962px\"></iframe>");
+	CHECK(e.kind == "onedrive_embed" && e.url == "https://onedrive.live.com/embed?resid=ABC123%21456&authkey=%21XyZ&em=2&wdAr=1.77");
+	SlidesLink sp = slides_link("https://contoso.sharepoint.com/sites/team/_layouts/15/Doc.aspx?sourcedoc=%7BAB-12%7D&file=Talk.pptx&action=edit&mobileredirect=true");
+	CHECK(sp.kind == "sharepoint");
+	CHECK(sp.url == "https://contoso.sharepoint.com/sites/team/_layouts/15/Doc.aspx?sourcedoc=%7BAB-12%7D&file=Talk.pptx&action=embedview&mobileredirect=true");
+	CHECK(slides_link("https://contoso-my.sharepoint.com/personal/x/_layouts/15/doc.aspx?sourcedoc={1}").url.find("action=embedview") != std::string::npos);
+	CHECK(slides_link("https://1drv.ms/p/s!AbCdEf").kind == "short_link");
+	CHECK(slides_link("https://contoso.sharepoint.com/:p:/g/personal/x/EaBcD?e=1").kind == "short_link");
+}
+
+TEST(office_files_and_pdfs_on_the_web) {
+	CHECK(!slides_link("https://example.org/talks/My Talk.pptx").ok);  // a raw space: not a usable link
+	SlidesLink p = slides_link("https://example.org/talks/talk%201.PPTX");
+	CHECK(p.kind == "office_file" && p.url == "https://view.officeapps.live.com/op/embed.aspx?src=https%3A%2F%2Fexample.org%2Ftalks%2Ftalk%25201.PPTX");
+	CHECK(slides_link("https://view.officeapps.live.com/op/view.aspx?src=https%3A%2F%2Fx.org%2Fa.pptx").url ==
+		  "https://view.officeapps.live.com/op/embed.aspx?src=https%3A%2F%2Fx.org%2Fa.pptx");
+	SlidesLink pdf = slides_link("https://example.org/slides.pdf#page=3");
+	CHECK(pdf.kind == "pdf" && pdf.url == "https://example.org/slides.pdf#zoom=page-fit&pagemode=none");
+	SlidesLink local = slides_link("/decks/talk.pdf");
+	CHECK(local.ok && local.kind == "local_pdf" && local.url == "/decks/talk.pdf#zoom=page-fit&pagemode=none");
+}
+
+TEST(bad_and_unknown_links) {
+	for (const char *in : {"", "   ", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "hello world", "<iframe width=3>"})
+		CHECK(!slides_link(in).ok);
+	SlidesLink w = slides_link("https://example.org/deck");
+	CHECK(w.ok && w.kind == "web" && w.url == "https://example.org/deck" && !w.note.empty());
+}
+
+TEST(frame_refusal_reads_x_frame_options_and_csp) {
+	using H = std::map<std::string, std::string>;
+	CHECK(frame_refusal(H{}).empty());
+	CHECK(!frame_refusal(H{{"x-frame-options", "SAMEORIGIN"}}).empty());
+	CHECK(!frame_refusal(H{{"x-frame-options", "DENY"}}).empty());
+	CHECK(frame_refusal(H{{"x-frame-options", "ALLOW-FROM https://x.org"}}).empty());  // obsolete: browsers ignore it
+	CHECK(!frame_refusal(H{{"content-security-policy", "default-src 'self'; frame-ancestors 'self' https://*.google.com"}}).empty());
+	CHECK(!frame_refusal(H{{"content-security-policy", "frame-ancestors 'none'"}}).empty());
+	CHECK(frame_refusal(H{{"content-security-policy", "script-src 'self'; frame-ancestors *"}}).empty());
+	// CSP frame-ancestors wins over X-Frame-Options; a policy without frame-ancestors leaves X-Frame-Options in charge.
+	CHECK(frame_refusal(H{{"content-security-policy", "frame-ancestors *"}, {"x-frame-options", "DENY"}}).empty());
+	CHECK(!frame_refusal(H{{"content-security-policy", "script-src 'self'"}, {"x-frame-options", "DENY"}}).empty());
+	CHECK(!frame_refusal(H{{"content-security-policy", "frame-ancestors *, frame-ancestors 'self'"}}).empty());  // every policy applies
+	CHECK(!frame_refusal(H{{"content-disposition", "attachment; filename=a.pdf"}}).empty());
+}
+
+// A fake web: url -> (status, headers).
+struct FakeWeb {
+	std::map<std::string, std::pair<int, std::map<std::string, std::string>>> pages;
+	std::vector<std::string> asked;
+	HeaderFetcher fetcher() {
+		return [this](const std::string &url, int &status, std::map<std::string, std::string> &h, std::string &err) {
+			asked.push_back(url);
+			auto it = pages.find(url);
+			if (it == pages.end()) { err = "no route to host"; return false; }
+			status = it->second.first;
+			h = it->second.second;
+			return true;
+		};
+	}
+};
+
+TEST(slides_resolve_checks_the_deck_and_explains_refusals) {
+	FakeWeb web;
+	auto f = web.fetcher();
+	const std::string embed = "https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp/embed?start=false&loop=false&delayms=60000";
+	web.pages[embed] = {200, {{"content-type", "text/html"}}};
+	json r = slides_resolve("https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp/edit", &f);
+	CHECK(r["ok"] == true && r["url"] == embed);
+	CHECK(r["check"]["done"] == true && r["check"]["frameable"] == true);
+	// A private deck: Google redirects to its sign-in page.
+	web.pages[embed] = {302, {{"location", "https://accounts.google.com/ServiceLogin?continue=x"}}};
+	r = slides_resolve("https://docs.google.com/presentation/d/1AbCdEfGhIjKlMnOp/edit", &f);
+	CHECK(r["check"]["frameable"] == false && r["check"]["reason"].get<std::string>().find("sign-in") != std::string::npos);
+	// A site that forbids framing.
+	web.pages["https://example.org/deck"] = {200, {{"x-frame-options", "SAMEORIGIN"}}};
+	r = slides_resolve("https://example.org/deck", &f);
+	CHECK(r["check"]["frameable"] == false && r["check"]["reason"].get<std::string>().find("X-Frame-Options") != std::string::npos);
+	// A missing deck.
+	web.pages["https://example.org/gone.pdf#zoom=page-fit&pagemode=none"] = {404, {}};
+	web.pages["https://example.org/gone.pdf"] = {404, {}};
+	r = slides_resolve("https://example.org/gone.pdf", &f);
+	CHECK(r["check"]["frameable"] == false && r["check"]["status"] == 404);
+	// Offline: the conversion still works, the check says it could not run.
+	r = slides_resolve("https://nowhere.example/x.pdf", &f);
+	CHECK(r["ok"] == true && r["check"]["done"] == false && r["check"].contains("error"));
+	// No fetcher: no network at all.
+	size_t asked = web.asked.size();
+	r = slides_resolve("https://example.org/deck", nullptr);
+	CHECK(r["check"]["done"] == false && web.asked.size() == asked);
+	CHECK(slides_resolve("/decks/a.pdf", &f)["check"]["done"] == false);  // our own files are not fetched
+}
+
+TEST(slides_resolve_follows_a_short_onedrive_link_to_its_embed_form) {
+	FakeWeb web;
+	auto f = web.fetcher();
+	web.pages["https://1drv.ms/p/s!AbCd"] = {301, {{"location", "https://onedrive.live.com/redir?resid=AA!1&authkey=!K&ithint=file%2cpptx"}}};
+	web.pages["https://onedrive.live.com/redir?resid=AA!1&authkey=!K&ithint=file%2cpptx"] = {302, {{"location", "/view.aspx?resid=AA!1&authkey=!K"}}};
+	web.pages["https://onedrive.live.com/view.aspx?resid=AA!1&authkey=!K"] = {200, {{"x-frame-options", "DENY"}}};
+	web.pages["https://onedrive.live.com/embed?resid=AA!1&authkey=!K&em=2"] = {200, {}};
+	json r = slides_resolve("https://1drv.ms/p/s!AbCd", &f);
+	CHECK(r["kind"] == "onedrive" && r["url"] == "https://onedrive.live.com/embed?resid=AA!1&authkey=!K&em=2");
+	CHECK(r["check"]["frameable"] == true && r["resolved_from"] == "https://1drv.ms/p/s!AbCd");
+	// A redirect loop ends with a clear reason.
+	web.pages["https://loop.example/a"] = {302, {{"location", "https://loop.example/a"}}};
+	r = slides_resolve("https://loop.example/a", &f);
+	CHECK(r["check"]["frameable"] == false);
 }

@@ -51,6 +51,10 @@
   "apps": [
     { "id": "browser", "name": "Browser", "url": "https://www.google.com/webhp?igu=1", "needs_internet": true },
     { "id": "ai", "name": "AI chat", "url": "/apps/ai.html", "needs_internet": true },
-    { "id": "snake", "name": "Snake", "url": "/apps/snake.html", "needs_internet": false }
-  ]
+    { "id": "snake", "name": "Snake", "url": "/apps/snake.html", "needs_internet": false },
+    // Present a Google Slides / PowerPoint / PDF deck; swipes change slides (see docs/RUNBOOK.md "Slides mode").
+    { "id": "slides", "name": "Slides", "url": "/apps/slides.html", "needs_internet": true }
+  ],
+  // PDF presentations for the Slides app (copy .pdf files here; served at /decks/<name>.pdf).
+  "decks_dir": "data/decks"
 }

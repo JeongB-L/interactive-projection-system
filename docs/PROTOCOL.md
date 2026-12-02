@@ -7,15 +7,18 @@ Hub: `http://<laptop>:8080`. Everything below is a WebSocket at `ws://<laptop>:8
 
 | Path | Peer | Direction |
 |---|---|---|
-| `/edge` | Pi agent | agent → hub: hello, hands, frames, previews, calib_pattern, calib_result. hub → agent: hello_ack, action (only if `os_pointer`), pong, calib_capture, calib_cancel |
-| `/display` | projected page (browser on the Pi) | hub → page: content, action, calib, calib_pattern, brightness, camera_view, hb |
+| `/edge` | Pi agent | agent → hub: hello, hands, frames, previews, calib_pattern, calib_result, slides_state. hub → agent: hello_ack, action (if `os_pointer`; in slides mode only swipes), pong, calib_capture, calib_cancel, slides |
+| `/display` | projected page (browser on the Pi) | hub → page: content, action, calib, calib_pattern, brightness, camera_view, slides, hb |
 
 ## Pi agent → hub (`/edge`)
 
 First message must be `hello`:
 ```json
-{"t":"hello","device":"pi5","source":"picamera","cameras":[0,1],"os_pointer":false,"token":""}
+{"t":"hello","device":"pi5","source":"picamera","cameras":[0,1],"os_pointer":false,"slides":false,"token":""}
 ```
+`os_pointer`: the agent turns actions into real touches / mouse events (`--touch-device`, `--os-pointer`).
+`slides`: the agent is in slides mode (started with `--slides`, or it was switched on before the agent reconnected);
+`true` switches the hub's slides mode on, `false` keeps the hub's current setting.
 `token` must equal `IPS_TOKEN` from the hub's `.env` if that is set. The hub replies
 `{"t":"hello_ack","session":3,"record_frames":false}`; a session row and a recording start here.
 
@@ -71,6 +74,20 @@ hub → agent  {"t":"calib_cancel","id":3}
   whose `id` is not the request it is waiting for.
 - Sources without images (`synthetic`, `replay`) answer `calib_capture` at once with `ok:false`.
 
+### Slides mode (swipes → arrow keys, switched at runtime)
+
+The hub owns the on / off state (`POST /api/slides`, the launcher's "Slides mode" tile, the Slides app, `--slides`) and
+tells the agent, which swaps its output between its normal pointer (touchscreen / mouse / nothing) and the arrow-key
+`SlidePointer` (presses keys with `wtype` on Wayland; code: `Link.set_slides` in `edge/agent.py`, `Hub::set_slides`).
+```json
+hub → agent  {"t":"slides","on":true}            sent after hello_ack (current state) and on every change
+agent → hub  {"t":"slides_state","on":true,"ok":true,"keys":"wtype","error":""}
+             (no way to press keys: {"t":"slides_state","on":false,"ok":false,"keys":"","error":"cannot press keys: ..."})
+```
+While slides mode is on the hub sends the agent only `swipe` actions (the agent ignores up / down swipes and applies a
+repeat / return-stroke guard), and actions to the display no longer carry `"os":true`, so the page does its own clicks
+in our pages. Shown in `/api/status` → `slides`.
+
 ## Hub → display page (`/display`)
 
 ```json
@@ -83,11 +100,18 @@ hub → agent  {"t":"calib_cancel","id":3}
 {"t":"calib_pattern","show":false}
 {"t":"brightness","value":0.6}
 {"t":"camera_view","show":true}                                    show / hide the camera view panel (also sent on connect)
+{"t":"slides","on":true,"deck":false}                             slides mode; deck = the Slides app is presenting
 {"t":"hb"}                                                        heartbeat, every second
 ```
 `x`,`y` are projector pixels in the display page's own coordinate system (the page reports its size with `POST /api/display_size`). `detail` is the swipe direction (`left|right|up|down`) or the zoom direction (`in|out`); the page passes them to the app as the `ips-swipe` / `ips-zoom` events.
 
 The same `action` messages go to the agent when it said `os_pointer:true`, so a real browser or any window on the Pi can be driven with OS mouse events.
+
+In slides mode the page shows swipes only as a small arrow badge and does not pass them to the app as `ips-swipe` (the
+real arrow key already reaches it). While a deck is presented (`on` and `deck`) the hub sends no `move` / `down` / `up` /
+`zoom` actions (one `hide` when it starts) and the page hides the cursor and the Home button; `swipe`, `home` and
+`hide` still arrive. The deck ends when the app changes (home gesture, Home button, launch) or the Slides app says so;
+if the deck switched slides mode on, slides mode goes off with it.
 
 ## HTTP API (hub)
 
@@ -97,6 +121,9 @@ The same `action` messages go to the agent when it said `os_pointer:true`, so a 
 | `GET /api/apps` | configured apps |
 | `POST /api/launch {"app":"snake"}` | switch app (id, `launcher`, or a URL) |
 | `POST /api/home` | back to launcher |
+| `POST /api/slides {"on":true}` | slides mode on / off (manual switch). `{"deck":true}` / `{"deck":false}`: the Slides app shows / stops showing a deck (a deck switches slides mode on, and off again when it ends unless it was switched on by hand). Answers the state: `{"ok":true,"on":true,"deck":false,"auto":false,"presenting":false,"suppressed":0,"agent":{...}}`. `GET /api/slides` returns the state |
+| `POST /api/slides/link {"url":"...","check":true}` | Slides app: convert a pasted link (Google Slides, OneDrive / SharePoint / PowerPoint, .pptx / .pdf URL, `<iframe>` embed code, `/decks/x.pdf`) into an address that can be framed: `{"ok":true,"kind":"google_slides","url":"https://...embed?...","note":"..."}`. With `check`, the hub requests it (headers only, follows redirects, so short 1drv.ms links get converted too) and adds `"check":{"done":true,"frameable":false,"reason":"...","status":200,"final_url":"..."}` (X-Frame-Options / CSP frame-ancestors, sign-in redirects, HTTP errors). `done:false` + `error` when the check could not run (offline) |
+| `GET /api/slides/decks` | PDFs in `data/decks` (`decks_dir` in config.json): `[{"name":"talk.pdf","url":"/decks/talk.pdf"}]` |
 | `POST /api/calibrate/auto` | automatic surface calibration; `{"ok":true,"id":n}`, or 409 with `error` when no agent is connected. The outcome appears in `/api/status` → `auto_calib.last` |
 | `POST /api/calibrate/cancel` | stop a running automatic calibration (takes the pattern down) |
 | `POST /api/calibrate/set {"cam":0,"h":[9 numbers]}` | install a mapping measured offline (`tools/surface_calib.py fit --apply`) |
@@ -111,7 +138,7 @@ The same `action` messages go to the agent when it said `os_pointer:true`, so a 
 | `GET /api/sessions` · `GET /api/assets?kind=video_mjpeg` | what the database knows |
 | `POST /api/shutdown` | flush recordings and exit |
 
-Static: `/ui/display.html`, `/status`, `/apps/*.html`.
+Static: `/ui/display.html`, `/status`, `/apps/*.html`, `/decks/*.pdf` (files in `decks_dir`, served as `application/pdf`).
 
 `GET /api/camera` (what the camera view panel draws; open like `/api/status`, it contains no picture):
 ```json
@@ -136,12 +163,8 @@ Static: `/ui/display.html`, `/status`, `/apps/*.html`.
 | Caller | Allowed |
 |---|---|
 | This computer (loopback) | everything |
-| Another machine, no token | `GET /api/status`, `GET /api/apps`, `GET /api/camera`, static pages, `POST /api/display_size`, `POST /api/home`, `POST /api/camera_view`, `POST /api/launch` of a configured app, the `/display` socket, the `/edge` socket (checked by the hello token when `IPS_TOKEN` is set) |
-| Another machine **with** `X-IPS-Token: <IPS_TOKEN>` | everything |
-| Another machine, wrong or no token, sensitive call | HTTP 403 `{"ok":false,"error":"forbidden: ..."}` |
-
-Sensitive = `POST /api/shutdown`, `/api/ai`, every `/api/calibrate/...` call, `/api/brightness`, `/api/launch` with a URL that is not a configured app, `GET /api/sessions`, `GET /api/assets`,
-`GET /api/camera/<n>.jpg` (a picture of the room).
+| `/edge` | Pi agent | agent → hub: hello, hands, frames, previews, calib_pattern, calib_result, slides_state. hub → agent: hello_ack, action (if `os_pointer`; in slides mode only swipes), pong, calib_capture, calib_cancel, slides |
+| `/display` | projected page (browser on the Pi) | hub → page: content, action, calib, calib_pattern, brightness, camera_view, slides, hb |
 URLs under `/ui/` and `/apps/` can only name files inside the `ui/` folder; anything else is a 404.
 A malformed message on `/edge` is counted in `bad_messages` and skipped; it never closes the connection.
 Large messages may reach a client split into several WebSocket frames (normal; browsers and the agent's client reassemble them).

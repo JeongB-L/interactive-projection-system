@@ -4,7 +4,8 @@ ui/apps/launcher.html
 WHAT THIS FILE DOES
   The home screen: one big tile per app listed by the hub (config.json). Point at a tile and pinch
   to launch it. An open palm held still returns here from any app.
-  The last tile, "Calibrate", runs the automatic surface calibration (same as `ips.py calibrate auto`).
+  The "Calibrate" tile runs the automatic surface calibration (same as `ips.py calibrate auto`).
+  The "Slides mode" tile switches slides mode on / off (POST /api/slides): swipes then press the arrow keys.
   The "Camera view" tile shows / hides a corner panel with what the camera sees (it stays up over every app).
 -->
 <html lang="en"><head><meta charset="utf-8"><title>Launcher</title>
@@ -12,7 +13,8 @@ WHAT THIS FILE DOES
 <style>
   body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
   h1 { font-weight: 500; margin: 0 0 32px; }
-  #grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 48px; max-width: 96vw; }
+  #grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 40px 48px; max-width: 1700px; }
+  .tile.on { border-color: #22c55e; }
   .tile { width: 320px; height: 260px; border-radius: 20px; background: #1e293b; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 40px; border: 6px solid transparent; cursor: pointer; }
   .tile small { font-size: 20px; color: #94a3b8; margin-top: 8px; }
   .tile.hot { border-color: #38bdf8; background: #334155; }
@@ -51,7 +53,30 @@ fetch('/api/apps').then(r => r.json()).then(apps => {
   cv.addEventListener('click', () => fetch('/api/camera_view', { method: 'POST', body: '{}' })
     .then(r => r.json()).then(r => cvState(!!r.show)).catch(() => {}));
   g.appendChild(cv);
+  // Extra tile: the slides-mode switch.
+  slidesTile = document.createElement('div'); slidesTile.className = 'tile';
+  slidesTile.addEventListener('click', () => fetch('/api/slides', { method: 'POST', body: JSON.stringify({ on: !slidesOn }) })
+    .then(r => r.json()).then(showSlides).catch(() => {}));
+  g.appendChild(slidesTile);
+  showSlides({ on: slidesOn });
+  pollSlides();
 });
+
+// Slides mode: while it is on, left / right swipes press the arrow keys on the Pi (for a deck in a browser or the
+// Slides app). Shown on its tile; refreshed from the hub every 2 s since `ips.py slides` or the API may change it too.
+let slidesTile = null, slidesOn = false;
+function showSlides(s) {
+  slidesOn = !!s.on;
+  if (!slidesTile) return;
+  const agent = s.agent || {};
+  const sub = agent.error ? agent.error : slidesOn ? 'ON: swipes press ← / →' : 'OFF: pinch to turn on';
+  slidesTile.innerHTML = 'Slides mode<small>' + sub.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</small>';
+  slidesTile.classList.toggle('on', slidesOn);
+}
+function pollSlides() {
+  fetch('/api/status').then(r => r.json()).then(s => showSlides(s.slides || {})).catch(() => {});
+  setTimeout(pollSlides, 2000);
+}
 
 // Automatic calibration: count down so the person can step out of the camera's view, start it,
 // then wait for the result and show it. The marker pattern covers the screen for a few seconds meanwhile.

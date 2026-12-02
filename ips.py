@@ -20,6 +20,7 @@
   python ips.py open             open the projected display page (and `open status` for the status page)
   python ips.py launch snake     switch app (browser | ai | snake | launcher | any URL)
   python ips.py home             back to the launcher
+  python ips.py slides on|off    slides mode: left / right swipes press the arrow keys (also a launcher tile)
   python ips.py calibrate auto   map the camera onto the projected surface automatically (no hand needed)
   python ips.py calibrate        older way: point at 4 markers and pinch (`calibrate reset` clears calibration)
   python ips.py brightness 0.5   dim the projected image (0..1)
@@ -245,6 +246,10 @@ def cmd_status(a):
         parts = [("cam%d %s %.1f px rms" % (r["cam"], r.get("quality", "?"), r.get("rms_px", 0))) if r.get("ok")
                  else ("cam%d failed: %s" % (r.get("cam", -1), r.get("reason", "?"))) for r in last.get("results", [])]
         print("surface calibration (last):", "; ".join(parts) or "failed: %s" % last.get("error"))
+    sl = s.get("slides") or {}
+    agent_note = (sl.get("agent") or {}).get("error") or ""
+    print("slides mode:", ("ON" + (" (presenting a deck: cursor and pinches off)" if sl.get("presenting") else ""))
+          if sl.get("on") else "off", ("| agent: " + agent_note) if agent_note else "")
     print("gestures acted on:", s["gesture_counts"], "(engine in charge: %s)" % s.get("gesture_source", "hub"))
     if s.get("motion_frames"):
         print("engine comparison (detected, excluding cursor moves):")
@@ -289,9 +294,8 @@ def cmd_pi_start(a):
         if a.mirror:
             cmd.append("--mirror")
         # Real touches (clicks work in external websites too) when the virtual touchscreen is set up (~/ts.sh).
-        if slides:
-            pass  # slides mode only presses arrow keys, so the touchscreen stays unused
-        elif not a.no_touch and os.access(TOUCH_DEV, os.W_OK):
+        # Also with --slides: slides mode can be switched off at runtime, and then pinches should touch again.
+        if not a.no_touch and os.access(TOUCH_DEV, os.W_OK):
             cmd += ["--touch-device", TOUCH_DEV]
             print("virtual touchscreen found: pinches become real touches")
         elif not a.no_touch:
@@ -359,6 +363,20 @@ def cmd_open(a):
 def cmd_launch(a):
     need_hub()
     print(api("/api/launch", {"app": a.app}))
+
+
+# `slides`: switch slides mode on / off (left / right swipes press the arrow keys on the Pi), or show it.
+def cmd_slides(a):
+    need_hub()
+    r = api("/api/slides", {"on": a.state == "on"}) if a.state in ("on", "off") else api("/api/slides")
+    if not r:
+        return print("no answer from the hub")
+    print("slides mode:", "ON" if r.get("on") else "off", "(presenting a deck)" if r.get("presenting") else "")
+    agent = r.get("agent")
+    if agent and agent.get("error"):
+        print("agent:", agent["error"])
+    elif r.get("on") and not agent:
+        print("(no answer from the camera agent yet: is it running? `python3 ips.py status` shows it)")
 
 
 # `home`: go back to the launcher.
@@ -545,7 +563,8 @@ def main():
                ("--video", dict(default="", help="video or photo file for --source video")),
                ("--cams", dict(type=int, nargs="+", default=[0])),
                ("--os-pointer", dict(action="store_true")),
-               ("--slides", dict(action="store_true", help="slideshow control: left / right swipes press the arrow keys")),
+               ("--slides", dict(action="store_true", help="start in slides mode: left / right swipes press the arrow keys "
+                                                          "(switch it at any time: launcher tile or `ips.py slides on|off`)")),
                ("--slides-reverse", dict(action="store_true", help="slideshow control with swipe left = next slide")),
                ("--mirror", dict(action="store_true", help="flip the camera image (use when you face the camera)")),
                ("--no-touch", dict(action="store_true", help="do not use the virtual touchscreen even if it is set up")),
@@ -557,6 +576,7 @@ def main():
     add("open", cmd_open, ("page", dict(nargs="?", default="display", choices=["display", "status"])))
     add("launch", cmd_launch, ("app", dict()))
     add("home", cmd_home)
+    add("slides", cmd_slides, ("state", dict(nargs="?", default="status", choices=["on", "off", "status"])))
     add("calibrate", cmd_calibrate, ("action", dict(nargs="?", default="start",
                                                     choices=["auto", "start", "reset", "cancel", "pattern", "hide"])),
         ("--timeout", dict(type=int, default=25, help="calibrate auto: seconds to wait for the camera agent")))
