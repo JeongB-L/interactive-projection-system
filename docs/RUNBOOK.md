@@ -183,6 +183,20 @@ python3 ips.py calibrate auto    # ~3 s: pattern on the wall, then e.g.
 ```
 - **Needs**: the camera sees the whole projected picture (part of it is fine; more is better), nobody standing in the
   way for those few seconds. Works from a distance as long as the picture fills at least ~25% of the camera's width.
+- **Nothing on top of the pattern**: a window over the projected picture (a terminal, a dialog, a notification)
+  hides the markers under it. Close or move it off the projector before calibrating.
+- **Field of view**: the agent now reads the **whole** camera sensor (on the Camera Module 3: the binned 2304x1296
+  mode, scaled to 848x480). Before, libcamera picked the 1536x864 mode for small pictures, which is a center crop of
+  ~2/3 of the view, so the outer markers (and hands near the screen edges) were never seen. The agent log shows the
+  choice once at startup, e.g. `camera 0: sensor mode 2304x1296 10-bit (full field of view)`; if a full-view mode is
+  not possible it logs a warning and uses libcamera's default. `pi-start --sensor-mode auto` (or
+  `agent.py --sensor-mode auto`) restores the old behavior. Redo `calibrate auto` after this change: the old mapping
+  was measured on the cropped image.
+- **Hands look smaller** in the full view (~1.5x fewer pixels across a hand at the same capture size). MediaPipe's palm
+  detector looks at the whole frame shrunk to 192x192 whatever the capture size, so a bigger capture does not help it
+  find small hands; it only sharpens the landmark crop and costs CPU. Keep 848x480 unless a recorded test at the real
+  distance shows hands being lost; then compare `--width 1280 --height 720` (detection rate and `track_ms` in
+  `status`) before changing the default.
 - **Quality**: `good` < ~9 px, `ok` < ~18 px, `poor` above that (at 1080p). A `poor` or failed fit usually means the
   surface is not flat, or the lens bends straight lines near the image edges.
 - After calibration a fingertip beyond the picture's edge holds the cursor at that edge.
@@ -193,7 +207,8 @@ python3 ips.py calibrate auto    # ~3 s: pattern on the wall, then e.g.
 Without a live camera (e.g. on a laptop, from a recording made on the Pi):
 ```bash
 python3 ips.py calibrate pattern                       # show the pattern only
-rpicam-vid -t 3000 -o calib.h264 --width 640 --height 480   # record it (stop the agent first: one camera user at a time)
+rpicam-vid -t 3000 -o calib.h264 --mode 2304:1296:10:P --width 848 --height 480   # record it, full view like the agent
+                                                       # (stop the agent first: one camera user at a time)
 python3 ips.py calibrate hide
 python3 tools/surface_calib.py fit calib.h264 --debug calib_debug.jpg      # check; add --apply to install it
 ```
@@ -204,5 +219,5 @@ The debug picture shows the markers found (green) and the projected screen's gri
 - **`hub did not come up`**: `python ips.py logs`. On Windows a wrong DLL on PATH shows as exit code 3221225785; `ips.py` already puts MSYS2 first.
 - **Port in use**: change `port` in `config.json` and `set IPS_URL=http://127.0.0.1:<port>`.
 - **Cursor stuck at wrong place after moving the projector or camera**: `python3 ips.py calibrate auto`.
-- **`calibrate auto` says "pattern not found"**: the camera does not see the projected picture (check with `calibrate pattern` and a photo), or the room is so bright the markers wash out.
+- **`calibrate auto` says "pattern not found"**: the camera does not see the projected picture (check with `calibrate pattern` and a photo, e.g. `rpicam-still --mode 2304:1296:10:P -o pattern.jpg` with the agent stopped), a window covers the pattern, or the room is so bright the markers wash out. Also check the agent log for a sensor-mode warning (a cropped view misses the outer markers).
 - **Browser app doesn't react to gestures**: external websites can't be driven from the display page. Run `sudo ~/ts.sh`, then `python3 ips.py stop` and `pi-start` (pinches become real touches), or run the agent with `--os-pointer`.

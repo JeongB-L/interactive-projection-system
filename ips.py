@@ -299,6 +299,8 @@ def cmd_pi_start(a):
         if a.video:
             cmd += ["--video", os.path.abspath(a.video)]
         cmd += ["--max-hands", str(a.max_hands)]
+        if a.sensor_mode != "full":
+            cmd += ["--sensor-mode", a.sensor_mode]
         pid = spawn(cmd, AGENT_LOG, AGENT_PID)
         print("camera agent started (pid %d): source %s, camera(s) %s  (log: %s)" % (pid, a.source, a.cams, AGENT_LOG))
     # 3. The projected page in a fullscreen browser on this machine's display (the projector).
@@ -338,6 +340,8 @@ def cmd_autostart(a):
     cams = " ".join(str(c) for c in a.cams)
     extra = "".join(" --" + name.replace("_", "-") for name in ("os_pointer", "slides", "slides_reverse", "mirror")
                     if getattr(a, name))
+    if a.sensor_mode != "full":
+        extra += " --sensor-mode " + a.sensor_mode
     with open(path, "w") as f:
         f.write("[Desktop Entry]\nType=Application\nName=Interactive Projection System\n"
                 "Exec=%s %s pi-start --source %s --cams %s%s\nX-GNOME-Autostart-enabled=true\n"
@@ -545,7 +549,9 @@ def main():
                ("--slides-reverse", dict(action="store_true", help="slideshow control with swipe left = next slide")),
                ("--mirror", dict(action="store_true", help="flip the camera image (use when you face the camera)")),
                ("--no-touch", dict(action="store_true", help="do not use the virtual touchscreen even if it is set up")),
-               ("--max-hands", dict(type=int, choices=[1, 2], default=1, help="hands to track (2 enables two-hand zoom, uses more CPU)")))
+               ("--max-hands", dict(type=int, choices=[1, 2], default=1, help="hands to track (2 enables two-hand zoom, uses more CPU)")),
+               ("--sensor-mode", dict(default="full", choices=["full", "auto"],
+                                      help="Pi camera: full = whole field of view (default); auto = libcamera's choice (a center crop)")))
     add("pi-start", cmd_pi_start, *pi_args, ("--no-kiosk", dict(action="store_true")))
     add("install-autostart", cmd_autostart, *pi_args, ("--remove", dict(action="store_true")))
     add("open", cmd_open, ("page", dict(nargs="?", default="display", choices=["display", "status"])))
