@@ -9,6 +9,8 @@ WHAT THIS FILE DOES
   It also shows calibration markers, dims the picture on request, and tells the hub its own size.
   For the automatic surface calibration it covers the screen with a pattern of ArUco markers (drawn from the
   black/white bits the agent sends), which the camera then measures.
+  In slides mode (hub message {"t":"slides"}) swipes are real arrow keys pressed by the Pi, so they are not passed to
+  the app; while a deck is presented the cursor and the Home button are hidden.
 -->
 <html lang="en">
 <head>
@@ -45,6 +47,10 @@ WHAT THIS FILE DOES
   /* Small badge showing the connection status to the hub. */
   #conn { position: fixed; right: 8px; top: 8px; font-size: 12px; color: #fff; background: #b91c1c; padding: 2px 8px; border-radius: 6px; z-index: 30; }
   #conn.ok { background: #15803d; }
+  /* Slides mode: swipe feedback is a small badge in the corner, and while a deck is presented the Home button and
+     the cursor are hidden (the hub ignores pinches then; the open-palm home gesture leaves the deck). */
+  #toast.slide { left: auto; right: 24px; transform: none; font-size: 22px; padding: 4px 12px; opacity: .8; }
+  body.presenting #home, body.presenting #cursor { display: none !important; }
 </style>
 </head>
 <body>
@@ -76,7 +82,17 @@ homeBtn.addEventListener('click', goHome);
 function showHome(url) { homeBtn.style.display = /launcher\.html/.test(url || '') ? 'none' : 'block'; }
 
 // Show a short message for 2.5 seconds.
-function toast(t) { toastEl.textContent = t; toastEl.style.display = 'block'; clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.style.display = 'none', 2500); }
+function toast(t, cls) { toastEl.textContent = t; toastEl.className = cls || ''; toastEl.style.display = 'block'; clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.style.display = 'none', cls ? 900 : 2500); }
+
+// Slides mode (hub message {"t":"slides","on":..,"deck":..}): swipes are real arrow-key presses made by the Pi, so the
+// page must not also hand them to the app as 'ips-swipe' (that would move twice in apps that handle both).
+let slidesOn = false;
+function onSlides(m) {
+  slidesOn = !!m.on;
+  document.body.classList.toggle('presenting', !!(m.on && m.deck));
+}
+// Give the app's frame the keyboard whenever a new app loads, so arrow keys pressed on the Pi reach it.
+frame.addEventListener('load', () => { try { frame.focus(); } catch (e) { /* ignore */ } });
 // Tell the hub our real pixel size so cursor coordinates match what is on screen.
 function postSize() { fetch('/api/display_size', { method: 'POST', body: JSON.stringify({ w: innerWidth, h: innerHeight }) }).catch(() => {}); }
 
@@ -109,6 +125,7 @@ function onAction(a) {
     return;
   }
   if (a.kind === 'swipe') {
+    if (slidesOn) { if (a.detail === 'left' || a.detail === 'right') toast(a.detail === 'left' ? '←' : '→', 'slide'); return; }
     toast('Swipe ' + a.detail);
     try {
       frame.contentWindow.dispatchEvent(new frame.contentWindow.CustomEvent('ips-swipe', { detail: { dir: a.detail } }));
@@ -199,6 +216,7 @@ function connect() {
     else if (m.t === 'content') { if (frame.getAttribute('src') !== m.url) frame.src = m.url; showHome(m.url); }
     else if (m.t === 'calib') onCalib(m);
     else if (m.t === 'calib_pattern') onPattern(m);
+    else if (m.t === 'slides') onSlides(m);
     else if (m.t === 'brightness') document.getElementById('dim').style.opacity = 1 - m.value;
   };
 }

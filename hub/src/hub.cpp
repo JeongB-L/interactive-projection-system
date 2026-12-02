@@ -40,6 +40,7 @@ namespace ips
 		c.screen_w = j.value("screen_w", c.screen_w);
 		c.screen_h = j.value("screen_h", c.screen_h);
 		c.launcher_url = j.value("launcher_url", c.launcher_url);
+		c.decks_dir = j.value("decks_dir", c.decks_dir);
 		// What to record.
 		if (j.contains("record"))
 		{
@@ -111,6 +112,7 @@ namespace ips
 		int id = next_display_++;
 		s(json{{"t", "content"}, {"url", current_url_}, {"app", current_app_}}.dump());
 		s(json{{"t", "brightness"}, {"value", brightness_}}.dump());
+		s(json{{"t", "slides"}, {"on", slides_on_}, {"deck", slides_deck_}}.dump());
 		displays_[id] = std::move(s);
 		return id;
 	}
@@ -128,6 +130,9 @@ namespace ips
 		edge_ = std::move(s);
 		edge_device_ = hello.value("device", "unknown");
 		edge_os_pointer_ = hello.value("os_pointer", false);
+		// An agent started with --slides (or one that was in slides mode before it reconnected) switches slides mode on;
+		// otherwise the hub's current setting is kept and sent to the agent below.
+		bool agent_slides = hello.contains("slides") && hello["slides"].is_boolean() && hello["slides"].get<bool>();
 		std::string source = hello.value("source", "unknown");
 		recorder_ = std::make_unique<SessionRecorder>(*catalog_, *blobs_, edge_device_, source,
 													  cfg_.record_landmarks, cfg_.record_frames);
@@ -138,6 +143,11 @@ namespace ips
 		edge_cam_ = -1;
 		last_seq_.clear();
 		edge_(json{{"t", "hello_ack"}, {"session", recorder_->session_id()}, {"record_frames", cfg_.record_frames}}.dump());
+		slides_agent_ = nullptr;
+		if (agent_slides && !slides_on_)
+			apply_slides_locked(true, slides_deck_, false); // also tells the agent
+		else
+			send_edge({{"t", "slides"}, {"on", slides_on_}});
 	}
 
 	// The Pi agent disconnected: close the recording and hide the cursor on the display.
@@ -350,12 +360,22 @@ namespace ips
 			return;
 		}
 
+		// --- A deck is being presented (Slides app + slides mode): no cursor, no clicks, no zoom. A stray pinch while
+		// gesturing at the slides must not click anything, and a cursor dot wandering over the slides distracts. Only
+		// swipes (arrow keys) and the open-palm "home" (leave the deck) get through.
+		if (presenting_locked() && (g.kind == "move" || g.kind == "down" || g.kind == "up" || g.kind == "zoom"))
+		{
+			++slides_suppressed_;
+			return;
+		}
+
 		// --- Normal mode: count the gesture and send it as an action ---------------------------
 		++gesture_counts_[g.kind];
 		++actions_;
 		json a = {{"t", "action"}, {"kind", g.kind}, {"x", int(std::lround(g.x))}, {"y", int(std::lround(g.y))}, {"detail", g.dir}};
 		// "os": the Pi also turns this action into a real touch / mouse event, so the display page must not click too.
-		if (edge_os_pointer_)
+		// Not in slides mode: the agent then only presses arrow keys, so the page does its own clicks again.
+		if (edge_os_pointer_ && !slides_on_)
 			a["os"] = true;
 		// Keep a short list of recent non-move gestures for the status page.
 		if (g.kind != "move")
@@ -367,7 +387,12 @@ namespace ips
 		if (recorder_)
 			recorder_->event({{"t", "act"}, {"kind", g.kind}, {"x", a["x"]}, {"y", a["y"]}, {"dir", g.dir}});
 		broadcast(a); // the display page draws the cursor / reacts
-		if (edge_os_pointer_)
+		if (slides_on_)
+		{
+			if (g.kind == "swipe")
+				send_edge(a); // slides mode: the agent presses the arrow key
+		}
+		else if (edge_os_pointer_)
 			send_edge(a); // optionally also drive real OS mouse events on the Pi
 		// The "home" gesture returns to the launcher app.
 		if (g.kind == "home" && current_app_ != "launcher")
@@ -384,6 +409,61 @@ namespace ips
 	{
 		current_url_ = url;
 		broadcast({{"t", "content"}, {"url", url}, {"app", current_app_}});
+		// Whatever deck was on screen is gone now; slides mode ends with it if the deck had switched it on.
+		if (slides_deck_)
+			apply_slides_locked(slides_auto_ ? false : slides_on_, false, false);
+	}
+
+	// ---- slides mode -----------------------------------------------------------------
+
+	json Hub::set_slides(const json &req)
+	{
+		std::lock_guard lk(m_);
+		auto flag = [&](const char *k) -> int
+		{ return req.contains(k) && req[k].is_boolean() ? int(req[k].get<bool>()) : -1; };
+		int on = flag("on"), deck = flag("deck");
+		if (on >= 0) // the manual switch (launcher tile, `ips.py slides`, the API)
+			apply_slides_locked(on == 1, slides_deck_, false);
+		if (deck == 1) // the Slides app shows a deck: slides mode on (remember when it was the deck that did it)
+			apply_slides_locked(true, true, slides_on_ ? slides_auto_ : true);
+		else if (deck == 0) // the deck is gone: undo what the deck switched on, leave a manual "on" alone
+			apply_slides_locked(slides_auto_ ? false : slides_on_, false, false);
+		return slides_json_locked();
+	}
+
+	void Hub::apply_slides_locked(bool on, bool deck, bool automatic)
+	{
+		bool was_on = slides_on_, was_deck = slides_deck_, was_presenting = presenting_locked();
+		slides_on_ = on;
+		slides_deck_ = deck;
+		slides_auto_ = on && automatic;
+		if (on != was_on)
+		{
+			std::printf("slides mode %s%s\n", on ? "ON" : "OFF", slides_auto_ ? " (deck shown)" : "");
+			std::fflush(stdout);
+			slides_agent_ = nullptr; // until the agent reports back
+			send_edge({{"t", "slides"}, {"on", on}});
+		}
+		if (on != was_on || deck != was_deck)
+			broadcast({{"t", "slides"}, {"on", on}, {"deck", deck}});
+		if (presenting_locked() && !was_presenting)
+			broadcast({{"t", "action"}, {"kind", "hide"}}); // take the cursor off the slides
+	}
+
+	void Hub::on_slides_state(const json &msg)
+	{
+		std::lock_guard lk(m_);
+		auto b = [&](const char *k)
+		{ return msg.contains(k) && msg[k].is_boolean() && msg[k].get<bool>(); };
+		auto t = [&](const char *k)
+		{ return msg.contains(k) && msg[k].is_string() ? msg[k].get<std::string>().substr(0, 300) : std::string(); };
+		slides_agent_ = {{"on", b("on")}, {"ok", b("ok")}, {"keys", t("keys")}, {"error", t("error")}};
+	}
+
+	json Hub::slides_json_locked() const
+	{
+		return {{"on", slides_on_}, {"deck", slides_deck_}, {"auto", slides_auto_}, {"presenting", presenting_locked()},
+				{"suppressed", slides_suppressed_}, {"agent", slides_agent_}};
 	}
 
 	// Switch to a configured app id, "launcher", or any URL.
@@ -713,6 +793,7 @@ namespace ips
 				{"motion_frames", motion_frames_},
 				{"compare", {{"hub", compare_hub_}, {"edge", compare_edge_}}},
 				{"calibrating_step", calib_step_},
+				{"slides", slides_json_locked()},
 				{"auto_calib", {{"active", auto_calib_active_}, {"last", auto_calib_last_}}},
 				{"last_gestures", last_gestures_},
 				{"blob_base", blobs_->base_uri()}};

@@ -81,8 +81,45 @@ What to check first on the real Pi (none of this has run on hardware yet):
 
 ## Controlling a slideshow (slides mode)
 
-Swipe left / right in front of the camera to change slides in PowerPoint, Google Slides or Impress. Only the arrow keys are
-pressed: the mouse is not moved or clicked, pinches and up / down swipes do nothing. The slideshow window must have focus.
+Swipe left / right in front of the camera to change slides in PowerPoint, Google Slides or Impress. In slides mode the Pi
+presses the Left / Right arrow keys (for the window that has keyboard focus); up / down swipes do nothing and the
+touchscreen / OS mouse output is paused.
+
+**Switching it on and off while `pi-start` runs** (no restart needed):
+- the **Slides mode** tile in the launcher (pinch it; the tile turns green and says ON),
+- `python3 ips.py slides on` / `off` / `slides` (shows the state), or `POST /api/slides {"on": true}`,
+- `pi-start --slides` simply starts with it on.
+`python3 ips.py status` and the status page show the state, and whether the agent can press keys (e.g. "cannot press
+keys: ..." when `wtype` is missing). With slides mode on (but no deck presented) the cursor and pinches still work in our
+own pages, so the tile can be pinched again to switch it off.
+
+### Presenting a deck in the projector browser (Slides app)
+
+1. Launcher → **Slides** tile.
+2. Paste a link with the keyboard (Raspberry Pi Connect) and press Enter, or pinch a remembered deck / a PDF tile.
+   - **Google Slides**: any link to the deck (`/edit`, `/present`, `/view`, a published `/pub` link, or the embed code) is
+     turned into the `/embed` player. The deck must be shared "Anyone with the link can view", or published
+     (File > Share > Publish to web).
+   - **PowerPoint for the web / OneDrive**: `view.aspx` / `redir` links become `onedrive.live.com/embed?...`; short
+     `1drv.ms` links are followed by the hub and converted. Most reliable: File > Share > **Embed** in PowerPoint for the
+     web, and paste the embed code. SharePoint `Doc.aspx` links get `action=embedview` (work / school files usually need
+     a sign-in the kiosk does not have). A public `.pptx` URL is shown with Microsoft's online viewer.
+   - **PDF**: copy it into `data/decks/` on the Pi (it appears as a tile), or paste a link to a `.pdf`. Firefox's own
+     viewer shows it one page per screen (`#zoom=page-fit`); the arrow keys turn pages.
+   - Before showing it, the hub requests the address (headers only) and warns when the site refuses to be framed
+     (X-Frame-Options / CSP), asks for a sign-in, or answers with an error, with a hint (publish / embed link).
+     "Try anyway" shows it regardless. A browser page cannot detect a refused frame itself, so this check is the warning.
+   - The last 6 decks are remembered (in the kiosk browser's storage). `ips.py launch "/apps/slides.html?deck=<link>"`
+     presents a link straight away.
+3. While the deck is shown: swipe right = next, swipe left = previous. Slides mode is switched on automatically, the
+   deck's frame is given keyboard focus (and re-focused every second), the cursor and Home button are hidden, and the hub
+   ignores pinches, cursor moves and zoom (a hand waving at the slides must not click links in the deck or move a red
+   dot over it). **Hold an open palm still** (home gesture) to leave; slides mode then goes off again, unless it was
+   switched on by hand before.
+- Arrow keys go to the focused window: if a terminal (e.g. over Pi Connect) has focus, the keys land there. Keep the kiosk
+  window focused.
+
+### Slideshows in other programs
 
 On a laptop with a webcam (one-time: `pip install -r requirements-pi.txt pyautogui`, and put `hand_landmarker.task` in `models/`):
 ```

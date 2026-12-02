@@ -16,6 +16,7 @@
 // ---------------------------------------------------------------------------
 #include "server.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
@@ -28,6 +29,7 @@
 #include <thread>
 
 #include "ai.hpp"
+#include "slides.hpp"
 
 namespace ips {
 // Short names for the Boost namespaces used below.
@@ -54,6 +56,7 @@ std::string mime(const fs::path& p) {
   if (e == ".svg") return "image/svg+xml";
   if (e == ".png") return "image/png";
   if (e == ".ico") return "image/x-icon";
+  if (e == ".pdf") return "application/pdf";
   return "application/octet-stream";
 }
 
@@ -150,10 +153,27 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
   if (path == "/status") return serve_file(s, req, fs::path(cfg.ui_dir) / "status.html");
   if (path.rfind("/ui/", 0) == 0) return serve_file(s, req, resolve_under(fs::path(cfg.ui_dir), path.substr(4)));
   if (path.rfind("/apps/", 0) == 0) return serve_file(s, req, resolve_under(fs::path(cfg.ui_dir) / "apps", path.substr(6)));
+  // PDF presentations copied into data/decks (the Slides app lists and shows them).
+  if (path.rfind("/decks/", 0) == 0) return serve_file(s, req, resolve_under(fs::path(cfg.decks_dir), path.substr(7)));
 
   // Read-only API calls (GET). Status and the app list are open; stored-file locations are not.
   if (path == "/api/status") return reply_json(s, req, hub.status());
   if (path == "/api/apps") return reply_json(s, req, hub.apps_json());
+  if (path == "/api/slides/decks") {
+    // The PDFs in data/decks, for the Slides app: [{"name":"talk.pdf","url":"/decks/talk.pdf"}, ...]
+    json list = json::array();
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(cfg.decks_dir, ec)) {
+      std::string name = e.path().filename().string();
+      std::string ext = e.path().extension().string();
+      std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+      if (e.is_regular_file(ec) && ext == ".pdf" && name.find_first_of("#?%") == std::string::npos)
+        list.push_back({{"name", name}, {"url", "/decks/" + name}});
+    }
+    std::sort(list.begin(), list.end(), [](const json& a, const json& b) { return a["name"] < b["name"]; });
+    return reply_json(s, req, list);
+  }
+  if (path == "/api/slides" && !post) return reply_json(s, req, hub.set_slides(json::object()));
   if (path == "/api/sessions") return ok ? reply_json(s, req, hub.catalog().sessions()) : forbidden();
   if (path == "/api/assets") {
     if (!ok) return forbidden();
@@ -172,6 +192,13 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
     return reply_json(s, req, {{"ok", true}});
   }
   if (path == "/api/home") { hub.home(); return reply_json(s, req, {{"ok", true}}); }
+  // Slides mode on / off ({"on": true}), and the Slides app saying a deck is shown ({"deck": true}). Open like /api/home:
+  // the launcher tile and the Slides app call it from the projected page.
+  if (path == "/api/slides") {
+    json st = hub.set_slides(b);
+    st["ok"] = true;
+    return reply_json(s, req, st);
+  }
   if (path == "/api/launch") {
     // Opening one of the configured apps is open to the launcher page; opening an arbitrary URL is not.
     std::string what = b.value("app", b.value("url", ""));
@@ -204,6 +231,15 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
     if (!hub.show_calib_pattern(b))
       return reply_json(s, req, {{"ok", false}, {"error", "bad pattern"}}, http::status::bad_request);
     return reply_json(s, req, {{"ok", true}});
+  }
+  // The Slides app's link check: convert a pasted presentation link and (with "check": true) ask the site whether it
+  // may be shown in a frame. Sensitive because the hub then makes a web request.
+  if (path == "/api/slides/link") {
+    std::string url = b.contains("url") && b["url"].is_string() ? b["url"].get<std::string>() : "";
+    if (url.size() > 4000) return reply_json(s, req, {{"ok", false}, {"error", "link too long"}}, http::status::bad_request);
+    HeaderFetcher fetch = https_header_fetcher();
+    bool check = b.contains("check") && b["check"].is_boolean() && b["check"].get<bool>();
+    return reply_json(s, req, slides_resolve(url, check ? &fetch : nullptr));
   }
   if (path == "/api/brightness") { hub.set_brightness(b.value("value", 1.0)); return reply_json(s, req, {{"ok", true}}); }
   if (path == "/api/ai") {
@@ -347,6 +383,8 @@ void handle_edge(WsPeer& p, Hub& hub) {
           hub.on_calib_pattern(j);  // automatic calibration: show / hide the marker pattern on the display
         } else if (t == "calib_result") {
           hub.on_calib_result(j);   // automatic calibration: the measured camera -> screen mappings
+        } else if (t == "slides_state") {
+          hub.on_slides_state(j);   // slides mode: whether the agent can press the arrow keys
         } else if (t == "ping") {
           p.send(json{{"t", "pong"}, {"ts", j.value<int64_t>("ts", 0)}}.dump());
         }

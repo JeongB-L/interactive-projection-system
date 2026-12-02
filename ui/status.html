@@ -33,6 +33,10 @@ async function tick() {
     const ac = s.auto_calib || {}, al = ac.last;
     const calibText = ac.active ? 'running...' : !al ? '-' : (al.results || []).map(r => 'cam' + r.cam + ': ' +
       (r.ok ? (r.quality + ', ' + f(r.rms_px) + ' px rms, ' + r.markers + '/' + r.of + ' markers') : 'failed (' + r.reason + ')')).join('; ') || ('failed (' + al.error + ')');
+    // Slides mode: on / off, whether a deck is presented, and what the agent reported about pressing keys.
+    const sl = s.slides || {}, sa = sl.agent || null;
+    const slidesText = (sl.on ? 'ON' + (sl.presenting ? ', presenting a deck (cursor and pinches off, ' + sl.suppressed + ' ignored)' : '') + (sl.auto ? ', switched on by the deck' : '')
+      : 'off') + (sa ? (sa.error ? ' | agent: ' + sa.error : sa.on ? ' | agent presses keys with ' + sa.keys : '') : sl.on ? ' | agent: no answer yet' : '');
     const last = s.last_gestures.slice().reverse().map(g => esc(g.kind + (g.dir ? ' ' + g.dir : ''))).join(', ') || '-';
     document.getElementById('o').innerHTML = `
       <table>
@@ -42,6 +46,7 @@ async function tick() {
       <tr><th>Frames/s (all cameras)</th><td>${f(s.fps_total)}</td></tr>
       <tr><th>Cameras</th><td>${cams}</td></tr>
       <tr><th>Surface calibration</th><td>${esc(calibText)}</td></tr>
+      <tr><th>Slides mode</th><td>${esc(slidesText)}</td></tr>
       <tr><th>Hub processing ms (p50 / p95)</th><td>${f(s.hub_ms.p50, 3)} / ${f(s.hub_ms.p95, 3)}</td></tr>
       <tr><th>End-to-end ms (p50 / p95)</th><td>${f(s.e2e_ms.p50)} / ${f(s.e2e_ms.p95)} <small>(needs synced clocks)</small></td></tr>
       <tr><th>Tracking ms on Pi (avg)</th><td>${f(s.track_ms_avg)}</td></tr>

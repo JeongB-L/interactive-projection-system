@@ -1,0 +1,183 @@
+<!doctype html>
+<!--
+ui/apps/slides.html
+WHAT THIS FILE DOES
+  The Slides app: present a Google Slides / PowerPoint for the web / PDF deck in the projected page and change slides
+  by swiping. Paste a link (keyboard via Raspberry Pi Connect) and press Enter, or pinch one of the remembered decks or
+  a PDF from data/decks. The hub converts the link into a form that can be framed and checks that the site allows it
+  (POST /api/slides/link). While the deck is shown:
+    - slides mode is switched on (POST /api/slides {"deck": true}): swipes press the Left / Right arrow keys on the Pi
+      (the agent runs wtype), and the deck's frame is kept focused so those keys reach it;
+    - the hub hides the cursor and ignores pinches, so a stray pinch cannot click anything;
+    - an open palm held still (the home gesture) leaves the deck and switches slides mode off again.
+  Opening /apps/slides.html?deck=<link> presents that link straight away (e.g. `ips.py launch` with a URL).
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Slides</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { font-family: system-ui, sans-serif; background: #0f172a; color: #fff; overflow: hidden; }
+  #setup { display: flex; flex-direction: column; align-items: center; padding: 48px 64px 0; height: 100%; box-sizing: border-box; }
+  h1 { font-weight: 500; margin: 0 0 24px; }
+  #row { display: flex; gap: 24px; width: min(1500px, 100%); }
+  #link { flex: 1; font-size: 26px; padding: 14px 18px; border-radius: 12px; border: 3px solid #334155; background: #1e293b; color: #fff; }
+  #link:focus { border-color: #38bdf8; outline: none; }
+  .btn { font-size: 26px; padding: 14px 30px; border-radius: 12px; background: #2563eb; border: 6px solid transparent; cursor: pointer; user-select: none; }
+  .btn.hot { border-color: #fde047; }
+  #msg { min-height: 40px; margin: 18px 0 6px; font-size: 22px; color: #fde047; text-align: center; max-width: 1500px; }
+  #msg .note { display: block; color: #cbd5e1; font-size: 19px; margin-top: 6px; }
+  #anyway { display: none; margin-top: 4px; }
+  #decks { display: flex; flex-wrap: wrap; gap: 28px; justify-content: center; max-width: 1600px; margin-top: 18px; }
+  .tile { width: 300px; height: 150px; border-radius: 18px; background: #1e293b; display: flex; flex-direction: column; align-items: center;
+          justify-content: center; font-size: 28px; border: 6px solid transparent; cursor: pointer; text-align: center; padding: 0 12px; box-sizing: border-box; }
+  .tile small { font-size: 17px; color: #94a3b8; margin-top: 8px; word-break: break-all; max-height: 3.6em; overflow: hidden; }
+  .tile.hot { border-color: #38bdf8; background: #334155; }
+  #help { color: #94a3b8; font-size: 17px; line-height: 1.5; margin-top: auto; padding-bottom: 28px; max-width: 1500px; }
+  /* The deck fills the whole page while it is shown. */
+  #deck { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #000; display: none; }
+  #warn { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: 70%; background: rgba(17,24,39,.95); color: #fde047;
+          font-size: 26px; padding: 24px 32px; border-radius: 16px; display: none; text-align: center; }
+  body.presenting #setup { display: none; }
+  body.presenting #deck { display: block; }
+</style></head>
+<body>
+<div id="setup">
+  <h1>Slides</h1>
+  <div id="row">
+    <input id="link" type="text" autocomplete="off" spellcheck="false"
+           placeholder="Paste a Google Slides, PowerPoint or PDF link (or embed code), then press Enter">
+    <div class="btn" id="go">Present</div>
+  </div>
+  <div id="msg"></div>
+  <div class="btn" id="anyway">Try anyway</div>
+  <div id="decks"></div>
+  <div id="help">
+    Swipe right = next slide, swipe left = previous. Hold an open palm still to leave the deck. While a deck is shown the
+    cursor is hidden and pinches do nothing.<br>
+    Google Slides: any share link works if the deck is shared "Anyone with the link"; otherwise use File &gt; Share &gt;
+    Publish to web. PowerPoint for the web / OneDrive: File &gt; Share &gt; Embed, paste the embed code. PDF: copy it into
+    <code>data/decks/</code> on the Pi and it appears here (or paste a link to a .pdf).
+  </div>
+</div>
+<iframe id="deck" title="presentation" allow="fullscreen; autoplay" allowfullscreen></iframe>
+<div id="warn"></div>
+<script>
+const $ = id => document.getElementById(id);
+const input = $('link'), msg = $('msg'), deck = $('deck'), warn = $('warn'), anyway = $('anyway');
+const RECENT_KEY = 'ips.slides.recent';
+let presenting = false, loadTimer = null, pending = null;
+
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const post = (path, body) => fetch(path, { method: 'POST', body: JSON.stringify(body) });
+function say(text, note) { msg.innerHTML = esc(text) + (note ? '<span class="note">' + esc(note) + '</span>' : ''); }
+
+// ---- remembered decks (this browser's storage; the kiosk keeps its own profile) ----
+function recent() { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch (e) { return []; } }
+function remember(link, r) {
+  const list = recent().filter(d => d.url !== r.url);
+  list.unshift({ link, url: r.url, kind: r.kind, at: Date.now() });
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6))); } catch (e) { /* storage full or disabled */ }
+}
+const KIND_NAMES = { google_slides: 'Google Slides', google_slides_published: 'Google Slides', google_drive_file: 'Google Drive',
+  onedrive: 'PowerPoint', onedrive_embed: 'PowerPoint', sharepoint: 'PowerPoint', office_viewer: 'PowerPoint', office_file: 'PowerPoint',
+  pdf: 'PDF', local_pdf: 'PDF', web: 'Web page', short_link: 'Link' };
+
+function tile(title, sub, onPick) {
+  const d = document.createElement('div'); d.className = 'tile';
+  d.innerHTML = esc(title) + '<small>' + esc(sub) + '</small>';
+  d.addEventListener('click', onPick);
+  $('decks').appendChild(d);
+}
+async function drawTiles() {
+  $('decks').innerHTML = '';
+  for (const d of recent()) {
+    let where = d.link;
+    try { const u = new URL(d.link); where = u.hostname + u.pathname.slice(0, 40); } catch (e) { /* a local /decks/ path */ }
+    tile(KIND_NAMES[d.kind] || 'Deck', where, () => present(d.link));
+  }
+  try {
+    for (const f of await (await fetch('/api/slides/decks')).json()) tile(f.name.replace(/\.pdf$/i, ''), 'PDF in data/decks', () => present(f.url));
+  } catch (e) { /* older hub: no local decks */ }
+}
+
+// ---- presenting ----
+// Keyboard focus must be inside the deck's frame, or the arrow keys the Pi presses go nowhere. The display page's
+// frame (our parent) is focused first, then the deck's frame.
+function focusDeck() {
+  try { if (window.frameElement) window.frameElement.focus(); } catch (e) { /* not inside the display page */ }
+  deck.focus();
+  try { deck.contentWindow.focus(); } catch (e) { /* allowed even cross-origin; ignore if not */ }
+}
+// Something (a dialog, a stray click) may take focus away: put it back once a second while presenting.
+setInterval(() => { if (presenting && document.activeElement !== deck) focusDeck(); }, 1000);
+
+function showDeck(url) {
+  presenting = true;
+  document.body.classList.add('presenting');
+  warn.style.display = 'none';
+  deck.src = url;
+  focusDeck();
+  post('/api/slides', { deck: true }).catch(() => {});
+  clearTimeout(loadTimer);
+  loadTimer = setTimeout(() => { warn.textContent = 'The deck has not loaded after 20 s. Is the Pi online, and is the deck public?'; warn.style.display = 'block'; }, 20000);
+}
+deck.addEventListener('load', () => {
+  if (!presenting) return;
+  clearTimeout(loadTimer);
+  warn.style.display = 'none';
+  focusDeck();
+});
+
+function showSetup(text, note) {
+  if (presenting) post('/api/slides', { deck: false }).catch(() => {});
+  presenting = false;
+  clearTimeout(loadTimer);
+  document.body.classList.remove('presenting');
+  deck.removeAttribute('src');
+  warn.style.display = 'none';
+  say(text || '', note);
+  drawTiles();
+  try { if (window.frameElement) window.frameElement.focus(); } catch (e) { /* not inside the display page */ }
+  input.focus();
+}
+
+// Ask the hub what to show for a link, warn when the site will refuse to be framed, then show it.
+async function present(link, force) {
+  link = (link || '').trim();
+  if (!link) return say('Paste a link to a presentation first.');
+  anyway.style.display = 'none';
+  say('Checking the link...');
+  let r;
+  try {
+    const res = await post('/api/slides/link', { url: link, check: !force });
+    r = await res.json();
+    if (res.status === 403) r = { ok: true, url: link, kind: 'web', note: '', check: { done: false } };  // not allowed to check from here
+  } catch (e) { r = { ok: true, url: link, kind: 'web', note: '', check: { done: false } }; }
+  if (!r.ok) return say(r.note || 'That link cannot be shown.');
+  const c = r.check || {};
+  if (!force && c.done && c.frameable === false) {
+    pending = link;
+    anyway.style.display = 'inline-block';
+    return say('This deck cannot be shown here: ' + (c.reason || 'the site refuses to be framed') + '.', r.note);
+  }
+  remember(link, r);
+  showDeck(r.url);
+}
+
+input.addEventListener('keydown', e => { if (e.key === 'Enter') present(input.value); });
+$('go').addEventListener('click', () => present(input.value));
+anyway.addEventListener('click', () => { if (pending) present(pending, true); });
+// Escape leaves the deck when this page has the keyboard (not while the deck's own frame has it).
+addEventListener('keydown', e => { if (e.key === 'Escape' && presenting) showSetup('Stopped presenting.'); });
+// Hover highlight for pinch selection (the display page sends synthetic mouse moves; CSS :hover ignores them).
+let hot = null;
+addEventListener('mousemove', e => {
+  const t = e.target.closest && e.target.closest('.tile, .btn');
+  if (hot !== t) { if (hot) hot.classList.remove('hot'); hot = t; if (hot) hot.classList.add('hot'); }
+});
+// Leaving the page (home gesture, Home button, another app): the hub already ends the deck on an app change; this
+// covers a reload of the page itself.
+addEventListener('pagehide', () => { if (presenting) navigator.sendBeacon && navigator.sendBeacon('/api/slides', JSON.stringify({ deck: false })); });
+
+const start = new URLSearchParams(location.search).get('deck');
+if (start) { input.value = start; present(start); } else showSetup('');
+</script></body></html>

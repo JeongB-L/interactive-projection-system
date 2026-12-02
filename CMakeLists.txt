@@ -37,7 +37,8 @@ add_library(ipscore STATIC
   hub/src/gesture.cpp
   hub/src/storage.cpp
   hub/src/hub.cpp
-  hub/src/ai.cpp)
+  hub/src/ai.cpp
+  hub/src/slides.cpp)
 target_include_directories(ipscore PUBLIC hub/src)
 target_link_libraries(ipscore PUBLIC Boost::headers OpenSSL::SSL OpenSSL::Crypto
                       nlohmann_json::nlohmann_json SQLite::SQLite3 Threads::Threads)

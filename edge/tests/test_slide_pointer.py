@@ -2,13 +2,15 @@
 edge/tests/test_slide_pointer.py
 WHAT THIS FILE DOES
   Checks slides mode (agent --slides): only left / right swipes press arrow keys, the mouse is never used,
-  the hand's return stroke is ignored, and the command line / hello message are wired up.
-  A recording stand-in replaces pyautogui, and a hand-set clock replaces real time.
+  the hand's return stroke is ignored, the hello message carries the state, and the hub's {"t":"slides"} message
+  switches the agent between its normal output and the arrow keys at runtime.
+  A recording stand-in replaces pyautogui, a mock replaces subprocess.Popen (the real wtype never runs), and a
+  hand-set clock replaces real time.
 """
 import json
 import os
-import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -122,24 +124,90 @@ class SlidePointerTest(unittest.TestCase):
 
 
 class SlidesWiringTest(unittest.TestCase):
-    def test_the_hello_message_asks_the_hub_for_actions(self):
+    """The agent's side of the runtime switch: hello carries the state, {"t":"slides"} swaps the output."""
+
+    def make_link(self, messages=(), **kw):
+        """A Link whose hub sends `messages` and then hangs up; returns (link, messages the agent sent)."""
         sent = []
-        ws = mock.Mock(send_text=sent.append, recv_text=mock.Mock(side_effect=OSError))
-        args = types.SimpleNamespace(hub="127.0.0.1:1", device="d", source="synthetic", cam_list=[0],
-                                     os_pointer=False, touch_device="", slides=True, slides_reverse=False, calib=None)
-        with mock.patch.object(agent, "WS", return_value=ws), mock.patch("builtins.print"), \
-                mock.patch.dict(sys.modules, {"pyautogui": FakeGui()}), mock.patch.dict(os.environ):
-            os.environ.pop("WAYLAND_DISPLAY", None)
+        incoming = [json.dumps(m) for m in messages]
+
+        def recv():
+            if incoming:
+                return incoming.pop(0)
+            raise OSError("closed")
+        ws = mock.Mock(send_text=sent.append, recv_text=recv)
+        args = types.SimpleNamespace(hub="127.0.0.1:1", device="d", source="synthetic", cam_list=[0], os_pointer=False,
+                                     touch_device="", screen="1920x1080", slides=False, slides_reverse=False, calib=None)
+        for k, v in kw.items():
+            setattr(args, k, v)
+        with mock.patch.object(agent, "WS", return_value=ws):
             link = agent.Link(args)
-        self.assertTrue(json.loads(sent[0])["os_pointer"])
+        deadline = time.time() + 5
+        while link.alive and time.time() < deadline:  # the reader thread ends when the fake hub hangs up
+            time.sleep(0.01)
+        return link, [json.loads(s) for s in sent]
+
+    def setUp(self):
+        self.popen = mock.MagicMock()
+        for patcher in (mock.patch("builtins.print"), mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-0"}),
+                        mock.patch("shutil.which", side_effect=lambda n: "/usr/bin/wtype" if n == "wtype" else None),
+                        mock.patch("subprocess.Popen", self.popen)):  # never runs the real wtype
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def keys(self):
+        return [c.args[0] for c in self.popen.call_args_list]
+
+    def test_the_hello_message_says_slides_mode_is_on(self):
+        link, sent = self.make_link(slides=True)
+        self.assertTrue(sent[0]["slides"])
+        self.assertFalse(sent[0]["os_pointer"])  # no touches / mouse: the page does its own clicks
         self.assertIsInstance(link.pointer, agent.SlidePointer)
 
-    def test_slides_cannot_be_combined_with_mouse_or_touch_output(self):
-        for extra in (["--os-pointer"], ["--touch-device", "x"]):
-            r = subprocess.run([sys.executable, os.path.join(EDGE, "agent.py"), "--slides", *extra],
-                               capture_output=True, text=True, timeout=60)
-            self.assertEqual(2, r.returncode, r.stderr)
-            self.assertIn("cannot be combined", r.stderr)
+    def test_the_hub_switches_slides_mode_on_and_off(self):
+        touch = mock.Mock()
+        with mock.patch.object(agent, "TouchPointer", return_value=touch):
+            link, sent = self.make_link([
+                {"t": "action", "kind": "down", "x": 1, "y": 1},
+                {"t": "slides", "on": True},
+                {"t": "action", "kind": "swipe", "detail": "right", "x": 1, "y": 1},
+                {"t": "action", "kind": "down", "x": 1, "y": 1},
+                {"t": "slides", "on": False},
+                {"t": "action", "kind": "swipe", "detail": "left", "x": 1, "y": 1},
+            ], touch_device="/dev/virtual_touchscreen")
+        self.assertFalse(sent[0]["slides"])
+        self.assertTrue(sent[0]["os_pointer"])
+        # The touchscreen got the first press, a "hide" (lifting it) when slides mode began, then the swipe after it ended.
+        self.assertEqual(["down", "hide", "swipe"], [c.args[0]["kind"] for c in touch.apply.call_args_list])
+        self.assertEqual([["wtype", "-k", "Right"]], self.keys())  # only the swipe made in slides mode pressed a key
+        states = [m for m in sent if m.get("t") == "slides_state"]
+        self.assertEqual([True, False], [m["on"] for m in states])
+        self.assertTrue(all(m["ok"] for m in states))
+        self.assertEqual("wtype", states[0]["keys"])
+        self.assertFalse(link.args.slides)  # a reconnect's hello says "off"
+        self.assertIs(link.pointer, touch)
+
+    def test_switching_on_twice_keeps_the_repeat_guards(self):
+        link, sent = self.make_link([
+            {"t": "slides", "on": True},
+            {"t": "action", "kind": "swipe", "detail": "right"},
+            {"t": "slides", "on": True},
+            {"t": "action", "kind": "swipe", "detail": "left"},  # the hand travelling back: ignored
+        ])
+        self.assertEqual([["wtype", "-k", "Right"]], self.keys())
+        self.assertTrue(link.args.slides)  # a reconnect's hello says "on"
+
+    def test_without_a_way_to_press_keys_it_reports_the_problem_and_keeps_tracking(self):
+        os.environ.pop("WAYLAND_DISPLAY")
+        with mock.patch.dict(sys.modules, {"pyautogui": None}):  # "import pyautogui" fails
+            link, sent = self.make_link([{"t": "slides", "on": True},
+                                         {"t": "action", "kind": "swipe", "detail": "right"}])
+        state = [m for m in sent if m.get("t") == "slides_state"][0]
+        self.assertFalse(state["on"])
+        self.assertFalse(state["ok"])
+        self.assertIn("cannot press keys", state["error"])
+        self.assertIsNone(link.pointer)
+        self.assertEqual([], self.keys())
 
 
 if __name__ == "__main__":
