@@ -1,10 +1,5 @@
-# edge/tests/helpers.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   Shared building blocks for the agent / motion-engine tests: makes the edge/ folder importable, builds
-#   realistic hand data, and provides stand-ins for the hub connection, the camera and the hand tracker so
-#   the real agent code can be exercised with no hardware.
-# ---------------------------------------------------------------------------
+# edge/tests/helpers.py: shared helpers for the agent / motion-engine tests: realistic hand data and stand-ins for
+# the hub connection, camera and hand tracker, so the real agent code runs with no hardware.
 import os
 import random
 import sys

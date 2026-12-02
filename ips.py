@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-# ips.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   The one command-line tool for the whole project (python ips.py <command>).
-#   It builds the hub, starts/stops it in the background, starts a fake Pi, and sends
-#   control requests to the running hub over its HTTP API (switch app, calibrate, dim, ask the
-#   AI, list recordings...). It uses only the Python standard library, so it needs no installs.
-#   Run `python ips.py --help` for the command list.
-# ---------------------------------------------------------------------------
+# ips.py: the project's one command-line tool (build, start/stop the hub, fake Pi, control calls over the hub's
+# HTTP API). Standard library only, so it needs no installs. Run `python ips.py --help` for the command list.
 """ips: one small command-line tool to run and poke the Interactive Projection System.
 
   python ips.py build            compile the hub (needs CMake + a C++ compiler, see docs/RUNBOOK.md)
@@ -53,6 +46,8 @@ EXE = os.path.join(BUILD, "ipsd.exe" if os.name == "nt" else "ipsd")
 HUB_PID = os.path.join(DATA, "hub.pid")
 SIM_PID = os.path.join(DATA, "sim.pid")
 AGENT_PID = os.path.join(DATA, "agent.pid")   # real camera agent started by pi-start
+OVERLAY_PID = os.path.join(DATA, "overlay.pid")  # hand cursor drawn above every window, started by pi-start
+OVERLAY_LOG = os.path.join(DATA, "logs", "overlay.log")
 KIOSK_PID = os.path.join(DATA, "kiosk.pid")   # fullscreen browser started by pi-start
 LOG = os.path.join(DATA, "logs", "hub.log")
 SIM_LOG = os.path.join(DATA, "logs", "sim.log")
@@ -65,8 +60,6 @@ AGENT_PY = VENV_PY if os.path.exists(VENV_PY) else sys.executable
 BASE = os.environ.get("IPS_URL", "http://127.0.0.1:8080")
 
 
-# ------------------------------------------------------------------ helpers
-# Build the environment variables used when launching the hub.
 def tool_env():
     """PATH that contains the MSYS2 runtime DLLs the hub needs on Windows."""
     env = dict(os.environ)
@@ -82,7 +75,6 @@ def tool_env():
 # Call the hub's HTTP API: GET when no body is given, POST with JSON otherwise.
 # Returns the parsed JSON, or None if the hub cannot be reached.
 def api(path, body=None, timeout=5):
-    # Build the request.
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(BASE + path, data=data, method="POST" if body is not None else "GET")
     # A hub on another machine only accepts sensitive calls that carry the secret IPS_TOKEN (set it in your environment).
@@ -164,7 +156,6 @@ def spawn(cmd, log, pidfile):
     return p.pid
 
 
-# ------------------------------------------------------------------ commands
 # `build`: compile the hub and tests with CMake.
 def cmd_build(a):
     # Find CMake (and Ninja, if installed), then configure and compile.
@@ -185,7 +176,6 @@ def cmd_start(a):
     if not os.path.exists(EXE):
         print("no build yet, building first...")
         cmd_build(a)
-    # Launch the compiled hub with this repo's config.json.
     spawn([EXE, "--config", os.path.join(ROOT, "config.json")], LOG, HUB_PID)
     # Wait up to about 8 seconds for the hub to start answering.
     for _ in range(40):
@@ -202,13 +192,13 @@ def cmd_start(a):
 # (which saves recordings).
 def cmd_stop(a):
     # Stop the hand sources and the kiosk first, if running.
-    for pidfile, name in ((SIM_PID, "simulator"), (AGENT_PID, "camera agent"), (KIOSK_PID, "kiosk browser")):
+    for pidfile, name in ((SIM_PID, "simulator"), (AGENT_PID, "camera agent"), (OVERLAY_PID, "cursor overlay"),
+                          (KIOSK_PID, "kiosk browser")):
         pid = read_pid(pidfile)
         if pid and alive(pid):
             kill(pid)
             print(name, "stopped")
     if hub_up():
-        # Ask the hub to shut down cleanly, then wait for it to disappear.
         api("/api/shutdown", {})
         for _ in range(25):
             if not hub_up():
@@ -221,7 +211,7 @@ def cmd_stop(a):
         kill(pid)
         print("hub force-stopped")
     # Remove the leftover pid files.
-    for p in (HUB_PID, SIM_PID, AGENT_PID, KIOSK_PID):
+    for p in (HUB_PID, SIM_PID, AGENT_PID, OVERLAY_PID, KIOSK_PID):
         if os.path.exists(p):
             os.remove(p)
 
@@ -261,7 +251,6 @@ def cmd_status(a):
 # `sim`: start the fake Pi (edge/agent.py with synthetic hands) in the background.
 def cmd_sim(a):
     need_hub()
-    # Don't start a second simulator if one is already running.
     pid = read_pid(SIM_PID)
     if pid and alive(pid):
         return print("simulator already running (pid %d). `python ips.py stop` ends it." % pid)
@@ -300,6 +289,13 @@ def cmd_pi_start(a):
             print("virtual touchscreen found: pinches become real touches")
         elif not a.no_touch:
             print("no writable %s: clicks only work in our own pages (after a reboot run: sudo ~/ts.sh)" % TOUCH_DEV)
+        # On-screen keyboard (squeekboard) while the Browser app is shown, so a pinch can type into Google.
+        if not a.no_kiosk and shutil.which("squeekboard"):
+            start_squeekboard()
+            cmd += ["--keyboard-apps", "browser"]
+        # Leaving the Browser restarts the (private) kiosk window, so the next visit starts without any site data.
+        if not a.no_kiosk:
+            cmd += ["--kiosk-reset-apps", "browser"]
         if a.video:
             cmd += ["--video", os.path.abspath(a.video)]
         cmd += ["--max-hands", str(a.max_hands)]
@@ -307,18 +303,79 @@ def cmd_pi_start(a):
             cmd += ["--sensor-mode", a.sensor_mode]
         pid = spawn(cmd, AGENT_LOG, AGENT_PID)
         print("camera agent started (pid %d): source %s, camera(s) %s  (log: %s)" % (pid, a.source, a.cams, AGENT_LOG))
-    # 3. The projected page in a fullscreen browser on this machine's display (the projector).
+    # 3. The hand cursor above every window (kiosk, Krita, the on-screen keyboard): a layer-shell overlay that
+    #    needs the desktop's Wayland session and the system Python's GTK bindings.
+    pid = read_pid(OVERLAY_PID)
+    if pid and alive(pid):
+        print("cursor overlay already running (pid %d)" % pid)
+    elif os.environ.get("WAYLAND_DISPLAY") and os.path.exists("/usr/bin/python3"):
+        pid = spawn(["/usr/bin/python3", os.path.join(ROOT, "edge", "cursor_overlay.py"), "--hub", BASE.split("//", 1)[1]],
+                    OVERLAY_LOG, OVERLAY_PID)
+        print("cursor overlay started (pid %d): the hand cursor is drawn above every window" % pid)
+    overlay = bool(read_pid(OVERLAY_PID) and alive(read_pid(OVERLAY_PID)))
+    # 4. The projected page in a fullscreen browser on this machine's display (the projector).
     if a.no_kiosk:
         return
+    start_kiosk(overlay)
+
+
+# `kiosk-restart`: restart only the kiosk browser. The agent runs it when the Browser app is left: the kiosk runs in
+# private browsing, so a fresh start forgets every website's cookies and saved data (e.g. an old drawing).
+KIOSK_PROFILES = ("kiosk-profile", "kiosk-profile-2")
+KIOSK_PROFILE_FILE = os.path.join(DATA, "kiosk-profile-in-use")
+
+
+def kiosk_displays():
+    st = api("/api/status", timeout=2)
+    return st.get("displays", 0) if isinstance(st, dict) else 0
+
+
+def cmd_kiosk_restart(a):
+    old = read_pid(KIOSK_PID)
+    overlay = bool(read_pid(OVERLAY_PID) and alive(read_pid(OVERLAY_PID)))
+    try:
+        current = open(KIOSK_PROFILE_FILE).read().strip()
+    except OSError:
+        current = KIOSK_PROFILES[0]
+    nxt = KIOSK_PROFILES[1] if current == KIOSK_PROFILES[0] else KIOSK_PROFILES[0]
+    before = kiosk_displays()
+    if os.path.exists(KIOSK_PID):
+        os.remove(KIOSK_PID)
+    start_kiosk(overlay, nxt)
+    new = read_pid(KIOSK_PID)
+    if new and alive(new):
+        for _ in range(200):
+            if kiosk_displays() > before:
+                time.sleep(1.5)
+                break
+            time.sleep(0.1)
+    if old and alive(old) and old != new:
+        kill(old)
+        for _ in range(50):
+            if not alive(old):
+                break
+            time.sleep(0.1)
+    if shutil.which("busctl"):
+        for delay in (0.5, 1.5, 3.0):
+            time.sleep(delay)
+            subprocess.run(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0", "SetVisible",
+                            "b", "false"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def start_kiosk(overlay, profile_name="kiosk-profile"):
     pid = read_pid(KIOSK_PID)
     if pid and alive(pid):
         return print("kiosk browser already running (pid %d)" % pid)
-    url = BASE + "/ui/display.html"
-    profile = os.path.join(DATA, "kiosk-profile")  # separate profile so it never touches your normal browser
+    url = BASE + "/ui/display.html" + ("?overlay=1" if overlay else "")  # the page then hides its own cursor
+    profile = os.path.join(DATA, profile_name)
     # Chromium-family browsers and Firefox take different flags for "fullscreen, no toolbars".
     chromium_flags = ["--kiosk", "--noerrdialogs", "--disable-infobars", "--no-first-run",
                       "--password-store=basic", "--user-data-dir=" + profile]
-    firefox_flags = ["--kiosk", "--no-remote", "--profile", profile]
+    # Firefox runs as a normal window, not --kiosk: a fullscreen window would hide the on-screen keyboard (labwc
+    # draws fullscreen windows above it). The window has app id "ips-kiosk"; a labwc window rule
+    # (~/.config/labwc/rc.xml) moves it to 0,0 at the full screen size without a title bar, and the profile's
+    # userChrome.css hides the toolbars, so it looks like the kiosk and page pixels stay screen pixels.
+    firefox_flags = ["--no-remote", "--profile", profile, "--name", "ips-kiosk"]
     candidates = [(b, chromium_flags) for b in ("chromium-browser", "chromium", "google-chrome", "msedge")] + \
                  [(b, firefox_flags) for b in ("firefox", "firefox-esr")]
     found = next(((b, f) for b, f in candidates if shutil.which(b)), None)
@@ -327,8 +384,52 @@ def cmd_pi_start(a):
                      "`sudo apt install -y chromium`, or open %s fullscreen (F11) in any browser yourself." % url)
     browser, flags = found
     os.makedirs(profile, exist_ok=True)  # Firefox needs the profile folder to exist
+    if browser.startswith("firefox"):
+        prepare_firefox_kiosk_profile(profile)
     pid = spawn([browser] + flags + [url], KIOSK_LOG, KIOSK_PID)
+    open(KIOSK_PROFILE_FILE, "w").write(profile_name)
     print("kiosk browser started (pid %d). `python3 ips.py stop` ends everything." % pid)
+
+
+# Make a Firefox profile look like a kiosk without fullscreen: no toolbars or tabs, no first-run / restore pages.
+def prepare_firefox_kiosk_profile(profile):
+    prefs = {
+        "toolkit.legacyUserProfileCustomizations.stylesheets": True,  # read chrome/userChrome.css
+        "browser.tabs.inTitlebar": 1,              # no separate title bar (the tab strip is hidden below)
+        "browser.shell.checkDefaultBrowser": False,
+        "browser.aboutwelcome.enabled": False,
+        "browser.startup.homepage_override.mstone": "ignore",
+        "startup.homepage_welcome_url": "",
+        "browser.sessionstore.resume_from_crash": False,
+        "datareporting.policy.dataSubmissionEnabled": False,
+        "browser.translations.automaticallyPopup": False,
+        "full-screen-api.warning.timeout": 0,
+        "browser.privatebrowsing.autostart": True,  # websites' cookies and saved data live only until the restart
+        "ui.click_hold_context_menus": False,      # a long press is not a right click
+        "dom.event.contextmenu.enabled": False,    # pages cannot open their own menus on a long press either
+        "extensions.screenshots.disabled": True,   # no screenshot bar (it showed up after a stray menu pick)
+        "browser.gesture.swipe.left": "",          # no back / forward on touch swipes
+        "browser.gesture.swipe.right": "",
+    }
+    with open(os.path.join(profile, "user.js"), "w") as f:
+        for k, v in prefs.items():
+            f.write("user_pref(%s, %s);\n" % (json.dumps(k), json.dumps(v)))
+    os.makedirs(os.path.join(profile, "chrome"), exist_ok=True)
+    with open(os.path.join(profile, "chrome", "userChrome.css"), "w") as f:
+        f.write("/* written by ips.py pi-start: hide all browser chrome (tabs, address bar, bookmarks) */\n"
+                "#navigator-toolbox, #sidebar-box, #sidebar-main { visibility: collapse !important; }\n"
+                "/* no right-click / long-press menu: a held pinch must not open it */\n"
+                "#contentAreaContextMenu { display: none !important; }\n")
+
+
+# Start the desktop's on-screen keyboard if it is not running yet. It stays hidden until the agent asks for it (the
+# Browser app), and it keeps running after `stop` like any other desktop program.
+def start_squeekboard():
+    if subprocess.run(["pgrep", "-x", "squeekboard"], stdout=subprocess.DEVNULL).returncode == 0:
+        return
+    subprocess.Popen(["squeekboard"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+    print("on-screen keyboard (squeekboard) started; it pops up in the Browser app")
 
 
 # `install-autostart`: start everything when the Pi's desktop logs in (Linux desktop autostart entry).
@@ -479,7 +580,6 @@ def cmd_migrate(a):
     con = sqlite3.connect(db)
     base = a.new_base.rstrip("/")
     n = con.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-    # --dry-run: just show what would change.
     if a.dry_run:
         for key, in con.execute("SELECT key FROM assets LIMIT 3"):
             print("would set uri =", base + "/" + key)
@@ -496,13 +596,11 @@ def cmd_bench(a):
     # Remember the frame counters first so we can report only this run's frames.
     before = api("/api/status")
     print("running %ds, %d camera(s) of synthetic hands..." % (a.seconds, a.cams))
-    # Run the fake Pi in the foreground for N seconds.
     subprocess.run([sys.executable, os.path.join(ROOT, "edge", "agent.py"), "--source", "synthetic",
                     "--cams", *[str(i) for i in range(a.cams)], "--seconds", str(a.seconds), "--fps", str(a.fps)],
                    stdout=subprocess.DEVNULL)
     time.sleep(0.5)
     s = api("/api/status")
-    # Print the results table.
     frames = sum(c["frames"] for c in s["cameras"].values()) - sum(c["frames"] for c in before["cameras"].values())
     print("\n  frames received        : %d (%.1f/s)" % (frames, frames / a.seconds))
     print("  hub processing ms      : p50 %.3f   p95 %.3f   (parse + fuse + recognize + send)" % (s["hub_ms"]["p50"], s["hub_ms"]["p95"]))
@@ -546,7 +644,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    # Small helper: register one sub-command together with its arguments.
     def add(name, fn, *args):
         p = sub.add_parser(name)
         for a_, kw in args:
@@ -557,6 +654,7 @@ def main():
     add("build", cmd_build)
     add("start", cmd_start)
     add("stop", cmd_stop)
+    add("kiosk-restart", cmd_kiosk_restart)
     add("status", cmd_status, ("--json", dict(action="store_true")))
     add("sim", cmd_sim, ("--seconds", dict(type=float, default=0)), ("--cams", dict(type=int, default=1)))
     pi_args = (("--source", dict(default="picamera", choices=["picamera", "camera", "synthetic", "video"])),

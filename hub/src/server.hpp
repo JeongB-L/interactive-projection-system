@@ -1,8 +1,4 @@
-// server.hpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DECLARES
-//   run_server(): the hub's network front door (implemented in server.cpp).
-// ---------------------------------------------------------------------------
+// server.hpp: declares run_server(), the hub's network front door (implemented in server.cpp).
 #pragma once
 #include "hub.hpp"
 

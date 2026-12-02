@@ -33,6 +33,7 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
 import threading
 import time
@@ -41,8 +42,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wsclient import WS, WSClosed  # noqa: E402
 
+DESKTOP_ENV = dict(os.environ)
 
-# ---------------------------------------------------------------- synthetic hands
+
 # Build a fake hand: 21 landmarks laid out like MediaPipe's, so the hub's real logic
 # can be tested without any camera.
 def make_hand(ax, ay, pose, pinch, rng, noise):
@@ -68,7 +70,6 @@ def make_hand(ax, ay, pose, pinch, rng, noise):
             p[base + 1], p[base + 2], p[base + 3] = (mx, my - .07), (mx, my - .12), (mx, my - .17)
         else:
             p[base + 1], p[base + 2], p[base + 3] = (mx, my - .04), (mx, my), (mx, my + .03)
-    # Pinch: slide the thumb tip onto the index tip (pinch = 1 means they touch).
     if pinch > 0:  # thumb tip slides onto the index tip
         tx, ty = p[8]
         p[4] = (p[4][0] + (tx + .004 - p[4][0]) * pinch, p[4][1] + (ty + .004 - p[4][1]) * pinch)
@@ -76,7 +77,6 @@ def make_hand(ax, ay, pose, pinch, rng, noise):
     return [[x + rng.gauss(0, noise), y + rng.gauss(0, noise), 0.0] for x, y in p]
 
 
-# The scripted routine repeats every 12 seconds.
 PERIOD = 12.0
 
 
@@ -141,7 +141,6 @@ def synthetic_frame(cam, seq, t, rng, two_hands=False):
             "track_ms": round(rng.uniform(8, 12), 2), "hands": hands}
 
 
-# ---------------------------------------------------------------- hub connection
 # The connection to the hub: sends hello, runs a background reader thread, offers send helpers.
 class Link:
     def __init__(self, args):
@@ -165,6 +164,7 @@ class Link:
             self.normal_pointer = OsPointer()
         self.slide_pointer = None
         self.pointer = self.normal_pointer
+        self.keyboard = getattr(args, "keyboard", None) or OnScreenKeyboard(getattr(args, "keyboard_apps", ""))
         if getattr(args, "slides", False):
             self.set_slides(True)
         self.alive = True
@@ -178,7 +178,6 @@ class Link:
     # Reads the hub's messages: print its greeting, apply actions as real mouse events if requested, report errors.
     def _reader(self):
         try:
-            # Keep reading messages until the connection closes.
             while True:
                 m = json.loads(self.ws.recv_text())
                 if m.get("t") == "hello_ack":
@@ -195,6 +194,11 @@ class Link:
                         self.pointer = None
                 elif m.get("t") == "slides":
                     self.send(self.set_slides(m.get("on") is True))
+                elif m.get("t") == "content":
+                    self.keyboard.app_changed(m.get("app", ""))
+                    reset_kiosk_after(self.args, m.get("app", ""))
+                elif m.get("t") == "open_drawing":
+                    open_drawing(m)
                 elif m.get("t") == "calib_capture":
                     self.start_calibration(m)
                 elif m.get("t") == "calib_cancel" and getattr(self.args, "calib", None) is not None:
@@ -246,7 +250,6 @@ class Link:
             print("calibration could not start: %s" % exc, flush=True)
             calib.fail("calibration could not start: %s" % exc, m.get("id", 0))
 
-    # Send one JSON message (compact form, to keep it small).
     def send(self, msg):
         self.ws.send_text(json.dumps(msg, separators=(",", ":")))
 
@@ -260,7 +263,6 @@ class Link:
         self.ws.send_binary(bytes([0x80 | (cam & 0x7F)]) + jpeg)
 
 
-# Turns hub actions into real operating-system mouse events.
 class OsPointer:
     """Turns hub actions into real OS mouse events, so any window (e.g. a real browser) can be driven.
     Two backends: pyautogui (Windows, macOS, Linux on X11) and ydotool (Linux on Wayland, which is
@@ -289,7 +291,6 @@ class OsPointer:
         import subprocess
         subprocess.Popen(["ydotool", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    # Translate one hub action into a real mouse move / press / release / arrow-key press.
     def apply(self, a):
         k = a.get("kind")
         if self.wayland:
@@ -409,11 +410,146 @@ class TouchPointer:
             self.down = False
 
 
+class OnScreenKeyboard:
+    """The desktop's on-screen keyboard (squeekboard, over D-Bus) for the apps in `apps` (e.g. the Browser): hidden
+    whenever the app changes, shown by a thumbs up and hidden by a thumbs down (ThumbsWatcher) while such an app is
+    on the projected page, so a drawing page is not covered unless someone wants to type.
+    Does nothing when no apps are given or busctl is missing; a failed call (squeekboard not running) is ignored."""
+
+    def __init__(self, apps):
+        self.apps = {a.strip() for a in (apps or "").split(",") if a.strip()}
+        self.busctl = shutil.which("busctl") if self.apps else None
+        self.app = ""
+        self.visible = None
+
+    def app_changed(self, app):
+        self.app = app or ""
+        self.set_visible(False, "app %s" % (app or "?"))
+
+    def gesture(self, label):
+        if self.app in self.apps and label in ("Thumb_Up", "Thumb_Down"):
+            self.set_visible(label == "Thumb_Up", label.lower().replace("_", " "))
+
+    def set_visible(self, want, why):
+        if self.busctl is None:
+            return
+        self.visible = want
+        import subprocess
+        subprocess.Popen([self.busctl, "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0",
+                          "SetVisible", "b", "true" if want else "false"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("on-screen keyboard", "shown" if want else "hidden", "(%s)" % why, flush=True)
+
+
+DRAWING_GUARD_S = 15.0
+drawing_state = {"t": None}
+
+
+def open_drawing(m, which=shutil.which, clock=time.monotonic):
+    krita = which("krita")
+    if not krita:
+        print("drawing: krita is not installed", flush=True)
+        return None
+    now = clock()
+    if drawing_state["t"] is not None and now - drawing_state["t"] < DRAWING_GUARD_S:
+        print("drawing: Krita is still starting, press ignored", flush=True)
+        return None
+    drawing_state["t"] = now
+    w = max(16, min(8192, int(m.get("w") or 1920)))
+    h = max(16, min(8192, int(m.get("h") or 1080)))
+    import subprocess
+    if subprocess.run(["pkill", "-x", "krita"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        for _ in range(30):
+            if subprocess.run(["pgrep", "-x", "krita"], stdout=subprocess.DEVNULL).returncode != 0:
+                break
+            time.sleep(0.1)
+        print("drawing: closed the old Krita", flush=True)
+    cmd = [krita, "--nosplash", "--new-image", "RGBA,U8,%d,%d" % (w, h)]
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         start_new_session=True, env=DESKTOP_ENV)
+    threading.Thread(target=p.wait, daemon=True).start()
+    print("drawing: opened a new %dx%d Krita canvas" % (w, h), flush=True)
+    return cmd
+
+
+def reset_kiosk_after(args, app):
+    """Leaving one of --kiosk-reset-apps (the Browser) restarts the private kiosk window (`ips.py kiosk-restart`),
+    which forgets the websites' cookies and saved data before the next visit."""
+    prev, args.current_app = getattr(args, "current_app", None), app
+    apps = {a.strip() for a in (getattr(args, "kiosk_reset_apps", "") or "").split(",") if a.strip()}
+    if prev in apps and app != prev:
+        import subprocess
+        ips = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ips.py")
+        subprocess.Popen([sys.executable, ips, "kiosk-restart"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+        print("left %s: restarting the kiosk browser to clear website data" % prev, flush=True)
+
+
+class ThumbsWatcher:
+    """Thumbs up / thumbs down with MediaPipe's gesture recognizer (the model Nina's version1 uses), on its own
+    thread at a few frames per second on the newest camera frame, so hand tracking is not slowed down. A gesture
+    counts once it has been held `hold_s` with score >= min_score; it fires again only after the hand changes."""
+
+    LABELS = ("Thumb_Up", "Thumb_Down")
+    NO_HAND = "no hand"
+
+    def __init__(self, model_path, on_gesture, hz=8.0, hold_s=0.5, min_score=0.6):
+        from mediapipe.tasks import python as mpt
+        from mediapipe.tasks.python import vision
+        import mediapipe as mp
+        self.mp = mp
+        opts = vision.GestureRecognizerOptions(base_options=mpt.BaseOptions(model_asset_path=model_path),
+                                               running_mode=vision.RunningMode.VIDEO, num_hands=1)
+        self.rec = vision.GestureRecognizer.create_from_options(opts)
+        self.on_gesture, self.period, self.hold_s, self.min_score = on_gesture, 1.0 / hz, hold_s, min_score
+        self.frame = None
+        self.cond = threading.Condition()
+        self.cand, self.since, self.fired = None, 0.0, False
+        self.last_ms = -1
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    # Called from the camera loop: just keeps the newest frame (never waits). None = no hand in this frame (nothing to
+    # classify, but it ends the current gesture so the same one can fire again).
+    def feed(self, rgb):
+        with self.cond:
+            self.frame = self.NO_HAND if rgb is None else rgb
+            self.cond.notify()
+
+    def _loop(self):
+        try:
+            while True:
+                with self.cond:
+                    while self.frame is None:
+                        self.cond.wait()
+                    rgb, self.frame = self.frame, None
+                t0 = time.monotonic()
+                self.step(None if rgb is self.NO_HAND else self.classify(rgb), t0)
+                time.sleep(max(0.0, self.period - (time.monotonic() - t0)))
+        except Exception as exc:  # never take the agent down: report once and stop watching
+            print("thumbs gestures turned off after an error: %s" % exc, flush=True)
+
+    def classify(self, rgb):
+        ms = max(int(time.monotonic() * 1000), self.last_ms + 1)
+        self.last_ms = ms
+        res = self.rec.recognize_for_video(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb), ms)
+        if not res.gestures or not res.gestures[0]:
+            return None
+        top = max(res.gestures[0], key=lambda c: c.score)
+        return top.category_name if top.category_name in self.LABELS and top.score >= self.min_score else None
+
+    # Hold logic, separate from MediaPipe so it can be tested: label (or None) seen at time t.
+    def step(self, label, t):
+        if label != self.cand:
+            self.cand, self.since, self.fired = label, t, False
+        elif label is not None and not self.fired and t - self.since >= self.hold_s:
+            self.fired = True
+            self.on_gesture(label)
+
+
 # If a camera delivers no frame for this many seconds, the agent says so (instead of waiting silently).
 STALL_WARN_SECONDS = 5.0
 
 
-# ---------------------------------------------------------------- hand messages
 # Build the JSON message for one camera frame (the "hands" message the hub receives).
 def hands_message(cam, seq, ts, track_ms, hands, motion=None):
     msg = {"t": "hands", "cam": cam, "seq": seq, "ts": ts, "track_ms": round(track_ms, 2), "hands": hands}
@@ -433,7 +569,6 @@ def attach_motion(args, msg, t_s):
     return msg
 
 
-# ---------------------------------------------------------------- sources
 # Fake-hand source: sends the scripted hands at the chosen frame rate for each camera.
 def run_synthetic(link, args):
     # A fixed random seed makes every run identical.
@@ -441,7 +576,6 @@ def run_synthetic(link, args):
     seq = [0] * len(args.cam_list)
     t0 = time.time()
     n = 0
-    # Each tick: send one frame per camera, then sleep to keep a steady frame rate.
     while link.alive:
         now = time.time() - t0
         if args.seconds and now > args.seconds:
@@ -528,7 +662,6 @@ class HandTracker:
                               "pts": [[p.x, p.y, p.z] for p in lm.landmark]})
         return hands
 
-    # Release the model (called when the agent stops).
     def close(self):
         if self.task:
             self.task.close()
@@ -549,7 +682,6 @@ class Progress:
         self.ms = 0.0
         self.t = time.time()
 
-    # Count one processed frame, and print + restart if 5 seconds have passed.
     def add(self, has_hand, track_ms):
         self.frames += 1
         self.hands += 1 if has_hand else 0
@@ -677,6 +809,8 @@ def run_video(link, args):
             t0 = time.perf_counter()
             hands = tracker.process(rgb)
             track_ms = (time.perf_counter() - t0) * 1000
+            if getattr(args, "thumbs", None):
+                args.thumbs.feed(rgb if hands else None)
             link.send(attach_motion(args, hands_message(0, seq, ts, track_ms, hands), time.monotonic()))
             if preview:
                 preview.maybe_send(link, 0, bgr, hands)
@@ -742,13 +876,14 @@ def run_camera(link, args):
                 # Run hand tracking and time it: this 'track_ms' is what the benchmark compares.
                 hands = trackers[i].process(rgb)
                 track_ms = (time.perf_counter() - t0) * 1000
+                if getattr(args, "thumbs", None):
+                    args.thumbs.feed(rgb if hands else None)
                 link.send(attach_motion(args, hands_message(i, seq[i], ts, track_ms, hands), frame_t))
                 # A small live preview for the camera view panel (a few per second; the tracker's own, flipped image).
                 if preview:
                     preview.maybe_send(link, i, bgr, hands)
                 seq[i] += 1
                 progress.add(bool(hands), track_ms)
-                # Optionally also send the camera image so the hub can store video.
                 if args.send_frames:
                     ok, jpg = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
                     if ok:
@@ -764,7 +899,6 @@ def run_camera(link, args):
             t.close()
 
 
-# ---------------------------------------------------------------- main
 # Make printing never crash: error messages from the operating system can contain characters (for example a
 # localized "connection refused") that a plain ASCII / cp1252 console or log file cannot encode.
 def safe_console():
@@ -796,6 +930,12 @@ def main():
                     "arrow keys; no mouse movement or clicks (needs wtype on Wayland, else pyautogui). The hub can "
                     "switch it on / off at any time (POST /api/slides)")
     ap.add_argument("--slides-reverse", action="store_true", help="slides mode with swipe LEFT for the next slide")
+    ap.add_argument("--gesture-model", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    "version1", "gesture_recognizer.task"), help="MediaPipe gesture recognizer model for thumbs up / down")
+    ap.add_argument("--kiosk-reset-apps", default="", help="comma-separated app ids (e.g. browser): leaving one "
+                    "restarts the private kiosk browser (`ips.py kiosk-restart`) to clear website data")
+    ap.add_argument("--keyboard-apps", default="", help="comma-separated app ids (e.g. browser) that show the "
+                    "on-screen keyboard (squeekboard) while they are on the projected page; empty = never touch it")
     ap.add_argument("--touch-device", default="", help="send pinches as real touches to this virtual touchscreen "
                     "(e.g. /dev/virtual_touchscreen); makes clicks work in any page, external websites included")
     ap.add_argument("--screen", default="1920x1080", help="projector size in pixels, for --touch-device")
@@ -827,6 +967,16 @@ def main():
     if args.source in ("camera", "picamera", "video"):
         from surface_calib import AutoCalibrator
         args.calib = AutoCalibrator(lambda msg: None, range(len(args.cam_list)))
+    # On-screen keyboard (--keyboard-apps), shown / hidden with thumbs up / down (sources with real images only).
+    args.keyboard = OnScreenKeyboard(args.keyboard_apps)
+    args.thumbs = None
+    if args.keyboard.apps and args.source in ("camera", "picamera", "video"):
+        if os.path.exists(args.gesture_model):
+            args.thumbs = ThumbsWatcher(args.gesture_model, args.keyboard.gesture)
+            print("thumbs up / down show / hide the on-screen keyboard in:", ", ".join(sorted(args.keyboard.apps)),
+                  flush=True)
+        else:
+            print("no gesture model at %s: thumbs up / down are off" % args.gesture_model, flush=True)
     # Live camera view: small preview images of what the tracker sees (sources with real images only).
     args.preview = None
     if args.source in ("camera", "picamera", "video") and args.preview_fps > 0:

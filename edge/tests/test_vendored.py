@@ -1,11 +1,6 @@
-# edge/tests/test_vendored.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   That Johnny's code in edge/pi_hand_tracking_v2/ is still EXACTLY what he uploaded (byte for byte).
-#   The integration must never edit his files; it wraps them (edge/motion_bridge.py). If Johnny deliberately
-#   updates his code, regenerate the fingerprints with:   python edge/tests/test_vendored.py --update
-#   (and commit the new vendored_hashes.json together with his new files).
-# ---------------------------------------------------------------------------
+# edge/tests/test_vendored.py: Johnny's code in edge/pi_hand_tracking_v2/ must still be EXACTLY what he uploaded.
+# If Johnny deliberately updates his code, regenerate the fingerprints with:   python edge/tests/test_vendored.py --update
+# (and commit the new vendored_hashes.json together with his new files).
 import hashlib
 import json
 import os

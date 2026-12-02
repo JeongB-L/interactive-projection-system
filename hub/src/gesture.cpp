@@ -1,14 +1,6 @@
-// gesture.cpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DOES
-//   Implements the hub's pure logic (declared in gesture.hpp):
-//     - reading gesture settings from config.json,
-//     - the camera -> projector homography math,
-//     - turning raw landmarks into simple features (fingertip, palm, pinch ratio, open palm),
-//     - merging two cameras into one hand,
-//     - the DEFAULT EXAMPLE gesture recognizer (RuleRecognizer): move, click, swipe, home.
-//   No network or file access happens here, so unit tests can exercise it directly.
-// ---------------------------------------------------------------------------
+// gesture.cpp: the hub's pure logic (declared in gesture.hpp): gesture settings, homography math, landmark
+// features, camera fusion, CalibHold, the DEFAULT EXAMPLE RuleRecognizer, ClickSteady and EdgeAdapter.
+// No network or file access happens here, so unit tests can exercise it directly.
 #include "gesture.hpp"
 
 #include <algorithm>
@@ -18,7 +10,6 @@
 namespace ips
 {
 
-	// Read each tunable from config.json, keeping the built-in default when a key is missing.
 	GestureConfig GestureConfig::from_json(const json &j)
 	{
 		GestureConfig c;
@@ -39,8 +30,6 @@ namespace ips
 		c.click_drag_px = j.value("click_drag_px", c.click_drag_px);
 		return c;
 	}
-
-	// ---- homography ------------------------------------------------------------
 
 	// Apply the 3x3 matrix to a point: multiply, then divide by the perspective term w.
 	Vec2 Homography::apply(Vec2 p) const
@@ -161,7 +150,6 @@ namespace ips
 		return j;
 	}
 
-	// Load the calibration file written by to_json().
 	void Mapper::from_json(const json &j)
 	{
 		hs_.clear();
@@ -179,8 +167,6 @@ namespace ips
 				hs_[std::stoi(k)] = h;
 			}
 	}
-
-	// ---- features --------------------------------------------------------------
 
 	// A finger counts as "extended" when its tip is farther from the wrist than its middle joint is.
 	static bool extended(const Hand &h, int tip, int pip)
@@ -207,8 +193,6 @@ namespace ips
 		return f;
 	}
 
-	// ---- camera fusion -----------------------------------------------------------
-
 	// Store the newest view from one camera, using the most confident hand in the frame.
 	void Fuser::update(const HandFrame &f, const Mapper &m, int64_t t_us)
 	{
@@ -224,7 +208,6 @@ namespace ips
 		slots_[f.camera] = extract_feature(*best, f.camera, m, t_us);
 	}
 
-	// Merge all fresh cameras into one hand.
 	Fused Fuser::fuse(int64_t t_us, int64_t stale_us) const
 	{
 		Fused r;
@@ -276,8 +259,6 @@ namespace ips
 				v.push_back({cam, s.norm_tip});
 		return v;
 	}
-
-	// ---- calibration hold ---------------------------------------------------------
 
 	void CalibHold::reset()
 	{
@@ -344,7 +325,6 @@ namespace ips
 		return true;
 	}
 
-	// How many cameras have reported recently.
 	int Fuser::active_cameras(int64_t t_us, int64_t stale_us) const
 	{
 		int n = 0;
@@ -353,8 +333,6 @@ namespace ips
 				++n;
 		return n;
 	}
-
-	// ---- recognizer ------------------------------------------------------------
 
 	// One-euro filter step. The cutoff frequency rises with speed, so slow motion is smoothed hard
 	// (no jitter) and fast motion is smoothed lightly (no lag).
@@ -366,7 +344,6 @@ namespace ips
 			double tau = 1.0 / (2 * 3.14159265358979 * cutoff);
 			return 1.0 / (1.0 + tau / dt);
 		};
-		// First sample: nothing to smooth against yet.
 		if (!init_)
 		{
 			init_ = true;
@@ -387,7 +364,6 @@ namespace ips
 		return xh;
 	}
 
-	// Set up the two cursor filters with the configured smoothing.
 	RuleRecognizer::RuleRecognizer(GestureConfig c, int w, int h) : c_(c), w_(w), h_(h)
 	{
 		fx_.configure(c.min_cutoff, c.beta);
@@ -413,7 +389,6 @@ namespace ips
 	std::vector<Gesture> RuleRecognizer::update(const Fused &f, int64_t t)
 	{
 		std::vector<Gesture> out;
-		// Small helper that appends a gesture stamped with the current time.
 		auto emit = [&](const char *kind, Vec2 p, const std::string &dir = "")
 		{
 			out.push_back({kind, p.x, p.y, dir, t});
@@ -439,7 +414,6 @@ namespace ips
 				emit("up", cursor_);
 				pinched_ = false;
 			}
-			// Remember where the palm has been over the last few hundred milliseconds.
 			palm_hist_.push_back({t, f.palm_px});
 			int64_t keep = std::max<int64_t>(c_.swipe_window_ms, 300) * 1000;
 			while (!palm_hist_.empty() && t - palm_hist_.front().first > keep)
@@ -507,7 +481,6 @@ namespace ips
 		palm_hist_.clear();
 		still_since_ = 0;
 		home_latched_ = false; // lowering the palm re-arms "home"
-		// Smooth the fingertip position.
 		Vec2 p{fx_.filter(f.tip_px.x, t), fy_.filter(f.tip_px.y, t)};
 		cursor_ = p;
 		// Only report a move if the cursor travelled beyond the dead zone (hides tiny jitter).
@@ -529,8 +502,6 @@ namespace ips
 		}
 		return out;
 	}
-
-// ---- click steadier ------------------------------------------------------------
 
 	void ClickSteady::reset()
 	{
@@ -594,9 +565,6 @@ namespace ips
 		return out;
 	}
 
-// ---- edge adapter (Johnny's motion engine -> our gestures) -------------------
-
-// Forget the current hand and any active pinch (new session).
 void EdgeAdapter::reset()
 {
 	present_ = pinched_ = false;
@@ -609,7 +577,6 @@ void EdgeAdapter::reset()
 std::vector<Gesture> EdgeAdapter::update(const json &motion, const Mapper &m, int cam, int64_t t)
 {
 	std::vector<Gesture> out;
-	// Small helper that appends a gesture stamped with the current time.
 	auto emit = [&](const char *kind, Vec2 p, const std::string &dir = "")
 	{ out.push_back({kind, p.x, p.y, dir, t}); };
 	try

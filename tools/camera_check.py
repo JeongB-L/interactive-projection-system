@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-# tools/camera_check.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   A stand-alone check of the camera and the hand tracker, with no hub involved. It grabs frames for a
-#   few seconds, runs the same hand tracker the agent uses, and reports:
-#     - how bright the image is (a very dark image means no hand can be found),
-#     - how many frames contained a hand, and how confident the tracker was,
-#     - how long tracking takes per frame on this machine,
-#   then saves a picture (with the hand's 21 points drawn on it when one was found) so you can look at
-#   what the camera actually sees.  Run it on the Raspberry Pi:
-#       .venv/bin/python tools/camera_check.py --source picamera --seconds 10
-# ---------------------------------------------------------------------------
+# tools/camera_check.py: stand-alone camera + hand tracker check (no hub). Reports image brightness, how many frames
+# had a hand (and how confidently), and tracking time per frame, then saves a picture with the hand drawn on it.
+#   .venv/bin/python tools/camera_check.py --source picamera --seconds 10
 import argparse
 import os
 import sys

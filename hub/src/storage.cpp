@@ -1,13 +1,5 @@
-// storage.cpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DOES
-//   Implements storage (see storage.hpp):
-//     - writing files into a local folder (the "blob store"),
-//     - the SQLite catalog that records WHERE each file is (key + URI), not its contents,
-//     - the SessionRecorder that, while a Pi is connected, writes hand events and camera video
-//       into files and registers them in the catalog.
-//   Why this split: ML jobs later loop over the catalog rows and open each file by its URI.
-// ---------------------------------------------------------------------------
+// storage.cpp: implements storage.hpp (local blob store, SQLite catalog, SessionRecorder).
+// Why the split: ML jobs later loop over the catalog rows and open each file by its URI.
 #include "storage.hpp"
 
 #include <sqlite3.h>
@@ -35,7 +27,6 @@ namespace ips
 		return buf;
 	}
 
-	// ---- blob store ------------------------------------------------------------
 	namespace
 	{
 		// Writes one local file, counting the bytes so the catalog can store the final size.
@@ -66,7 +57,6 @@ namespace ips
 		};
 	} // namespace
 
-	// Remember the (absolute) root folder and make sure it exists.
 	LocalFsBlobStore::LocalFsBlobStore(fs::path root) : root_(fs::absolute(std::move(root)))
 	{
 		fs::create_directories(root_);
@@ -80,13 +70,11 @@ namespace ips
 		return (!p.empty() && p[0] == '/' ? "file://" : "file:///") + p;
 	}
 
-	// A file's full URI = base + "/" + key.
 	std::string LocalFsBlobStore::uri(const std::string &key) const
 	{
 		return base_uri() + "/" + key;
 	}
 
-	// Create any missing sub-folders, then open the file for writing.
 	std::unique_ptr<BlobWriter> LocalFsBlobStore::create(const std::string &key)
 	{
 		fs::path p = root_ / key;
@@ -94,7 +82,6 @@ namespace ips
 		return std::make_unique<LocalWriter>(p);
 	}
 
-	// Choose a store from the config string. Only "file:" is supported.
 	std::unique_ptr<IBlobStore> make_blob_store(const std::string &blob_uri)
 	{
 		if (blob_uri.rfind("file:", 0) == 0)
@@ -108,9 +95,6 @@ namespace ips
 								 " (only file: is implemented; cloud stores plug in via IBlobStore)");
 	}
 
-	// ---- catalog ---------------------------------------------------------------
-
-	// Open (or create) the database file and make sure the two tables exist.
 	Catalog::Catalog(const std::string &path)
 	{
 		auto parent = fs::path(path).parent_path();
@@ -129,7 +113,6 @@ namespace ips
 		exec("CREATE INDEX IF NOT EXISTS assets_kind ON assets(kind);");
 	}
 
-	// Close the database when the hub exits.
 	Catalog::~Catalog()
 	{
 		if (db_)
@@ -164,7 +147,6 @@ namespace ips
 		};
 	} // namespace
 
-	// Insert a session row and return its new id.
 	int64_t Catalog::begin_session(const std::string &device, const std::string &source, const json &meta)
 	{
 		std::lock_guard lk(m_);
@@ -177,7 +159,6 @@ namespace ips
 		return sqlite3_last_insert_rowid(db_);
 	}
 
-	// Stamp the session's end time.
 	void Catalog::end_session(int64_t id)
 	{
 		std::lock_guard lk(m_);
@@ -187,7 +168,6 @@ namespace ips
 		sqlite3_step(st.s);
 	}
 
-	// Register one stored file (its key, full URI, size and extra facts).
 	int64_t Catalog::add_asset(int64_t session, const std::string &kind, const std::string &key,
 							   const std::string &uri, uint64_t bytes, const json &meta)
 	{
@@ -258,8 +238,6 @@ namespace ips
 			out.push_back({{"id", sqlite3_column_int64(st.s, 0)}, {"session_id", sqlite3_column_int64(st.s, 1)}, {"kind", col(st.s, 2)}, {"key", col(st.s, 3)}, {"uri", col(st.s, 4)}, {"bytes", sqlite3_column_int64(st.s, 5)}, {"meta", json::parse(col(st.s, 6), nullptr, false)}, {"created_utc", col(st.s, 7)}});
 		return out;
 	}
-
-	// ---- recorder --------------------------------------------------------------
 
 	// Start a recording: create the session row, and (if enabled) the events file with its catalog row.
 	SessionRecorder::SessionRecorder(Catalog &cat, IBlobStore &blobs, const std::string &device,

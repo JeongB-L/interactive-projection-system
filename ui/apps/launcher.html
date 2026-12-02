@@ -5,11 +5,9 @@ WHAT THIS FILE DOES
   The home screen: one big tile per app listed by the hub (config.json). Point at a tile and pinch
   to launch it. An open palm held still returns here from any app.
   The "Calibrate" tile runs the automatic surface calibration (same as `ips.py calibrate auto`).
-  The "Slides mode" tile switches slides mode on / off (POST /api/slides): swipes then press the arrow keys.
-  The "Camera view" tile shows / hides a corner panel with what the camera sees (it stays up over every app).
+  The "Slides mode" and "Camera view" tiles are commented out for the demo (Calibrate, Snake, Browser only).
 -->
 <html lang="en"><head><meta charset="utf-8"><title>Launcher</title>
-<!-- Styles: dark background, centered row of large tiles; a tile gets a blue border while the cursor is over it. -->
 <style>
   body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
   h1 { font-weight: 500; margin: 0 0 32px; }
@@ -20,6 +18,9 @@ WHAT THIS FILE DOES
   .tile.hot { border-color: #38bdf8; background: #334155; }
   #calmsg { color: #fde047; font-size: 24px; margin-top: 24px; min-height: 32px; text-align: center; }
   p { color: #94a3b8; margin-top: 40px; font-size: 18px; }
+  /* A pinch is a real touch that may drift while held: no text selection, no dragging text, no panning. */
+  html, body { user-select: none; -webkit-user-select: none; touch-action: none; }
+  * { -webkit-user-drag: none; }
 </style></head>
 <body>
 <h1>Pick an app</h1>
@@ -30,29 +31,49 @@ WHAT THIS FILE DOES
 <script>
 // 'hot' is the tile currently under the cursor (highlighted).
 let hot = null;
-// Ask the hub which apps exist and build one tile per app.
+// A whole tile is the button: a touch that starts on a tile selects it when it ends, wherever the drifting fingertip
+// is by then. 'click' still works for the display page's own synthetic clicks; the double is ignored.
+let pressed = null, lastTap = 0;
+function tile(el, fn) {
+  el.addEventListener('pointerdown', e => { pressed = el; e.preventDefault(); });
+  el.addEventListener('click', () => { if (Date.now() - lastTap > 600) fn(); });
+  el.tap = fn;
+}
+addEventListener('pointerup', () => { const p = pressed; pressed = null; if (p) { lastTap = Date.now(); p.tap(); } });
+addEventListener('pointercancel', () => { pressed = null; });
 fetch('/api/apps').then(r => r.json()).then(apps => {
   const g = document.getElementById('grid');
+  const d = document.createElement('div'); d.className = 'tile';
+  d.innerHTML = 'Calibrate<small>fix the cursor position</small>';
+  tile(d, calibrate);
+  g.appendChild(d);
   apps.forEach(a => {
     const d = document.createElement('div'); d.className = 'tile'; d.dataset.app = a.id;
     d.innerHTML = a.name + '<small>' + (a.needs_internet ? 'needs internet' : 'works offline') + '</small>';
     // Selecting a tile (a pinch over it) tells the hub to launch that app.
-    d.addEventListener('click', () => fetch('/api/launch', { method: 'POST', body: JSON.stringify({ app: a.id }) }));
+    tile(d, () => fetch('/api/launch', { method: 'POST', body: JSON.stringify({ app: a.id }) }));
     g.appendChild(d);
   });
-  // Extra tile: automatic calibration.
-  const d = document.createElement('div'); d.className = 'tile';
-  d.innerHTML = 'Calibrate<small>fix the cursor position</small>';
-  d.addEventListener('click', calibrate);
-  g.appendChild(d);
+  const kr = document.createElement('div'); kr.className = 'tile';
+  kr.innerHTML = 'Draw<small>new Krita canvas</small>';
+  let krBusy = false;
+  tile(kr, () => {
+    if (krBusy) return;
+    krBusy = true;
+    kr.innerHTML = 'Draw<small>opening Krita…</small>';
+    fetch('/api/drawing', { method: 'POST', body: '{}' }).catch(() => {});
+    setTimeout(() => { krBusy = false; kr.innerHTML = 'Draw<small>new Krita canvas</small>'; }, 15000);
+  });
+  g.appendChild(kr);
   // Extra tile: camera view panel on / off (the projected page draws it, over any app; the hub remembers the state).
   const cv = document.createElement('div'); cv.className = 'tile';
   const cvState = on => { cv.innerHTML = 'Camera view<small>' + (on ? 'on: pinch to hide' : 'see what the camera sees') + '</small>'; };
   cvState(false);
   fetch('/api/camera').then(r => r.json()).then(c => cvState(!!c.show)).catch(() => {});
-  cv.addEventListener('click', () => fetch('/api/camera_view', { method: 'POST', body: '{}' })
+  tile(cv, () => fetch('/api/camera_view', { method: 'POST', body: '{}' })
     .then(r => r.json()).then(r => cvState(!!r.show)).catch(() => {}));
   g.appendChild(cv);
+  /*
   // Extra tile: the slides-mode switch.
   slidesTile = document.createElement('div'); slidesTile.className = 'tile';
   slidesTile.addEventListener('click', () => fetch('/api/slides', { method: 'POST', body: JSON.stringify({ on: !slidesOn }) })
@@ -60,6 +81,7 @@ fetch('/api/apps').then(r => r.json()).then(apps => {
   g.appendChild(slidesTile);
   showSlides({ on: slidesOn });
   pollSlides();
+  */
 });
 
 // Slides mode: while it is on, left / right swipes press the arrow keys on the Pi (for a deck in a browser or the

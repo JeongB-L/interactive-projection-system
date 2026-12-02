@@ -1,12 +1,5 @@
-# edge/tests/test_project_files.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   Small but important facts about the project's own files and tools:
-#     - the default configuration is the safe one (the hub listens on this computer only),
-#     - the Pi dependency list pins MediaPipe to the version range the code was written for,
-#     - the command-line tool sends the secret token when it talks to a hub on another machine,
-#     - the status page never puts raw network text into HTML (a device name sent by an agent must not be able to inject script).
-# ---------------------------------------------------------------------------
+# edge/tests/test_project_files.py: small but important facts about the project's own files and tools
+# (safe default config, MediaPipe pin, token sending, no raw network text in the status page's HTML).
 import json
 import os
 import re

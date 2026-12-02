@@ -1,13 +1,6 @@
-# edge/motion_bridge.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   Connects Johnny's hand tracker (kept untouched in edge/pi_hand_tracking_v2/) to our agent.
-#   It loads two things from his folder WITHOUT modifying them:
-#     - tracker.py : the MotionEngine (hand IDs, smoothing, prediction, pinch / swipe / zoom events)
-#     - main.py    : the LatestFrameCamera (a capture thread that always hands over the newest frame)
-#   and adds one small class, MotionBridge, that runs the MotionEngine on the hand landmarks our
-#   agent already produces, so the hub receives BOTH our raw landmarks and Johnny's motion events.
-# ---------------------------------------------------------------------------
+# edge/motion_bridge.py: connects Johnny's hand tracker (edge/pi_hand_tracking_v2/, loaded WITHOUT modifying it:
+# tracker.py's MotionEngine and main.py's LatestFrameCamera) to our agent. MotionBridge runs the MotionEngine on the
+# landmarks our agent already produces, so the hub receives BOTH our raw landmarks and Johnny's motion events.
 import importlib.util
 import os
 import sys

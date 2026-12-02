@@ -9,7 +9,6 @@ WHAT THIS FILE DOES
   shows / hides the same view on the projector.
 -->
 <html lang="en"><head><meta charset="utf-8"><title>IPS status</title>
-<!-- Styles: simple table. -->
 <style>
   body { font-family: system-ui, sans-serif; margin: 24px; max-width: 900px; }
   table { border-collapse: collapse; margin-bottom: 16px; }
@@ -35,7 +34,6 @@ const camBtn = document.getElementById('camtoggle');
 camBtn.addEventListener('click', () => fetch('/api/camera_view', { method: 'POST', body: '{}' }).then(tick));
 // Escape text from the hub before it goes into the page (a device name sent by an agent could contain HTML).
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-// Format a number with d decimals ('-' when it is missing).
 const f = (v, d = 1) => (v === undefined || v === null) ? '-' : Number(v).toFixed(d);
 // Fetch /api/status and redraw the table; show 'hub not reachable' if the request fails.
 async function tick() {
@@ -73,6 +71,5 @@ async function tick() {
       </table>`;
   } catch (e) { document.getElementById('o').innerHTML = '<span class="bad">hub not reachable</span>'; }
 }
-// Refresh immediately, then once per second.
 tick(); setInterval(tick, 1000);
 </script></body></html>

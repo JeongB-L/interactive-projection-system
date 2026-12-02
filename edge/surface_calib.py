@@ -1,24 +1,7 @@
-# edge/surface_calib.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   Surface calibration: works out exactly where the projected picture sits in the camera image, so a fingertip
-#   seen by the camera can be turned into a position ON the projected screen (wall, table, any flat surface).
-#
-#   How: the projector shows a grid of ArUco markers (black-and-white squares with a unique ID each). The camera
-#   finds them, so for every marker corner we know BOTH where it is in the camera image and where it is on the
-#   screen. From ~60 such point pairs, averaged over several frames, we fit one homography (a 3x3 perspective
-#   mapping) with RANSAC, which ignores the few corners that were detected badly. The hub then applies that
-#   homography to every fingertip.
-#
-#   Compared with pointing at 4 dots and pinching, this needs no hand, uses ~15x more points, rejects outliers,
-#   and reports its own accuracy (the RMS error in projector pixels).
-#
-#   Pieces:
-#     marker_layout()   where each marker goes on screen (fractions of the screen) + its black/white bits
-#     MarkerDetector    finds the markers in one camera image (OpenCV 4.7+ and 5.x, plus the older 4.x API)
-#     fit_homography()  robust camera -> screen fit and its error
-#     AutoCalibrator    the agent-side state machine: show pattern, collect frames, fit, report to the hub
-# ---------------------------------------------------------------------------
+# edge/surface_calib.py: surface calibration. Finds where the projected picture sits in the camera image, so a
+# fingertip can be turned into a position ON the projected screen. The projector shows a grid of ArUco markers; every
+# detected corner gives a camera <-> screen point pair (~60, averaged over several frames), and a RANSAC homography fit
+# ignores badly detected corners and reports its own accuracy (RMS error in projector pixels). Needs no hand.
 import threading
 import time
 
@@ -35,7 +18,6 @@ GOOD_RMS_FRACTION, OK_RMS_FRACTION = 0.004, 0.008
 MIN_MARKERS = 4  # at least 4 markers (16 corners), spread out, are needed for a trustworthy fit
 
 
-# ---------------------------------------------------------------- pattern layout
 # Positions of the markers on a screen_w x screen_h display, as FRACTIONS of the screen (so the result still fits if the
 # display changes size). Markers are square in pixels and leave a white gap of at least ~0.6 marker widths between them
 # (ArUco needs a light "quiet zone" around each marker).
@@ -113,7 +95,6 @@ def render_pattern(layout, screen_w, screen_h):
     return img
 
 
-# ---------------------------------------------------------------- detection
 class MarkerDetector:
     """Finds the calibration markers in one camera image. Returns {marker id: [[x, y] * 4]} with the corners in
     NORMALIZED camera coordinates (0..1, the same space as MediaPipe's hand landmarks)."""
@@ -149,7 +130,6 @@ class MarkerDetector:
         return out
 
 
-# ---------------------------------------------------------------- fitting
 def fit_homography(cam_pts, scr_pts, screen_w, screen_h):
     """Robust fit of camera (normalized) -> screen (fractions). Returns a dict:
     ok, h (9 numbers, row-major, h[8] = 1), rms_px, max_px, inliers, points, quality, reason."""
@@ -239,7 +219,6 @@ class Accumulator:
         return res
 
 
-# ---------------------------------------------------------------- agent-side state machine
 class AutoCalibrator:
     """Runs inside the agent, which owns the camera(s). Flow:
         hub -> agent  {"t": "calib_capture", "id", "screen": [w, h]}   (start)
@@ -263,7 +242,6 @@ class AutoCalibrator:
     def active(self):
         return self.req is not None
 
-    # Begin a calibration requested by the hub.
     def start(self, msg):
         screen = msg.get("screen") or [1920, 1080]
         sw, sh = max(100, int(screen[0])), max(100, int(screen[1]))

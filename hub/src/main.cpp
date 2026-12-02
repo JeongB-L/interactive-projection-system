@@ -1,12 +1,4 @@
-// main.cpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DOES
-//   Program entry point for the hub (`ipsd`). It only wires things together:
-//     1. read the optional --config argument,
-//     2. load secrets from .env,
-//     3. build the Hub from config.json,
-//     4. start the server (which runs until the program is stopped).
-// ---------------------------------------------------------------------------
+// main.cpp: entry point for the hub (`ipsd`): load .env, build the Hub from config.json, run the server.
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +12,6 @@ int main(int argc, char **argv)
 	// SIGPIPE, which would kill the whole hub. Ignore it; the write just returns an error instead.
 	std::signal(SIGPIPE, SIG_IGN);
 #endif
-	// Command-line options: --config <file> chooses the settings file; --help prints usage.
 	std::string cfg_path = "config.json";
 	for (int i = 1; i < argc; ++i)
 		if (!std::strcmp(argv[i], "--config") && i + 1 < argc)
@@ -38,7 +29,6 @@ int main(int argc, char **argv)
 	}
 	catch (const std::exception &e)
 	{
-		// Any startup failure (bad config, port in use, ...) ends up here with a readable message.
 		std::fprintf(stderr, "fatal: %s\n", e.what());
 		return 1;
 	}

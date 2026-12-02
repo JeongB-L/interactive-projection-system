@@ -1,16 +1,6 @@
-# edge/tests/test_surface_calib.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   The surface calibration (edge/surface_calib.py) on synthetic camera pictures: the marker pattern is drawn as the
-#   display page draws it, then warped into a 640x480 "camera image" the way a projector picture on a wall looks to a
-#   camera at an angle (plus blur and sensor noise). Because the warp is known, every result can be checked against
-#   the TRUE camera -> screen mapping, not just against itself:
-#     - the layout (markers on screen, square, separated, unique bits),
-#     - detection + fit accuracy, mirrored cameras, partly covered patterns, and clear failures,
-#     - the agent-side AutoCalibrator from "pattern shown" to "result sent", including timeouts and two cameras,
-#     - the real agent loops (run_video, run_camera with --mirror) and its replies to the hub's requests.
-#   Skipped where OpenCV + numpy are not installed.
-# ---------------------------------------------------------------------------
+# edge/tests/test_surface_calib.py: surface calibration (edge/surface_calib.py) on synthetic camera pictures. The
+# pattern is warped into a 640x480 "camera image" like a wall seen at an angle (plus blur and noise); because the warp
+# is known, results are checked against the TRUE camera -> screen mapping. Skipped without OpenCV + numpy.
 import os
 import tempfile
 import time

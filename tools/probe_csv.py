@@ -1,14 +1,8 @@
-# tools/probe_csv.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   Reads the per-frame CSV that tools/video_probe.py wrote and answers: "is a repeating pinch visible in the
-#   numbers, and how deep does it get?" It needs no OpenCV or MediaPipe, so it runs anywhere in a second.
-#   The fixed thresholds of the two engines (0.25 / 0.37) are absolute; this tool uses RELATIVE ones taken from
-#   the data itself (a quarter of the way up the range counts as closed, three quarters as open again), so it
-#   finds a pinch even when the thumb and index never quite touch in the landmarks.
-# USAGE:
+# tools/probe_csv.py: reads the per-frame CSV from tools/video_probe.py and answers "is a repeating pinch visible in
+# the numbers, and how deep does it get?" (no OpenCV or MediaPipe needed). Unlike the engines' absolute thresholds
+# (0.25 / 0.37) it uses RELATIVE ones from the data (closed below a quarter of the range, open again above three
+# quarters), so it finds a pinch even when thumb and index never quite touch in the landmarks.
 #   python3 tools/probe_csv.py data/pinch_probe.csv [--col hub_raw]
-# ---------------------------------------------------------------------------
 import argparse
 import csv
 

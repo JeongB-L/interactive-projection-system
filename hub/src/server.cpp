@@ -32,7 +32,6 @@
 #include "slides.hpp"
 
 namespace ips {
-// Short names for the Boost namespaces used below.
 namespace beast = boost::beast;
 namespace http = beast::http;
 namespace websocket = beast::websocket;
@@ -44,9 +43,6 @@ namespace {
 
 using Req = http::request<http::string_body>;
 
-// ---- small HTTP helpers --------------------------------------------------------
-
-// Pick a Content-Type header from a file extension.
 std::string mime(const fs::path& p) {
   auto e = p.extension().string();
   if (e == ".html") return "text/html; charset=utf-8";
@@ -76,12 +72,10 @@ void reply(tcp::socket& s, const Req& req, http::status st, const std::string& t
   s.shutdown(tcp::socket::shutdown_send, ec);
 }
 
-// Shortcut: reply with a JSON body.
 void reply_json(tcp::socket& s, const Req& req, const json& j, http::status st = http::status::ok) {
   reply(s, req, st, "application/json", j.dump());
 }
 
-// Serve one file from disk, or 404 if it does not exist.
 void serve_file(tcp::socket& s, const Req& req, const fs::path& p) {
   if (!fs::is_regular_file(p)) return reply(s, req, http::status::not_found, "text/plain", "not found");
   reply(s, req, http::status::ok, mime(p), load_text(p.string()));
@@ -124,11 +118,7 @@ bool authorized(const Req& req, bool from_this_computer) {
   return !token.empty() && std::string(req["X-IPS-Token"]) == token;
 }
 
-// ---- HTTP routes ---------------------------------------------------------------
-
-// Decide what to do with one plain HTTP request.
 void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
-  // Split "/path?query" into its two parts.
   std::string target(req.target());
   std::string path = target.substr(0, target.find('?'));
   std::string query = target.find('?') == std::string::npos ? "" : target.substr(target.find('?') + 1);
@@ -140,7 +130,6 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
   auto peer = s.remote_endpoint(ec_peer);
   bool local = !ec_peer && peer.address().is_loopback();
   bool ok = authorized(req, local);
-  // Answer "not allowed" for a sensitive call made from another machine without the token.
   auto forbidden = [&]() {
     return reply_json(s, req,
                       {{"ok", false}, {"error", "forbidden: this call is only allowed from the hub computer, "
@@ -213,6 +202,10 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
     st["ok"] = true;
     return reply_json(s, req, st);
   }
+  if (path == "/api/drawing") {
+    json r = hub.open_drawing();
+    return reply_json(s, req, r, r.value("ok", false) ? http::status::ok : http::status::service_unavailable);
+  }
   if (path == "/api/launch") {
     // Opening one of the configured apps is open to the launcher page; opening an arbitrary URL is not.
     std::string what = b.value("app", b.value("url", ""));
@@ -274,8 +267,6 @@ void handle_http(tcp::socket& s, const Req& req, Hub& hub) {
   }
   reply(s, req, http::status::not_found, "text/plain", "not found");
 }
-
-// ---- WebSocket helpers ---------------------------------------------------------
 
 // A WebSocket peer with a thread-safe, NON-BLOCKING send(). Messages are put in this peer's own queue and a
 // dedicated writer thread does the (possibly slow) network write. So a frozen browser tab or a dead Wi-Fi link can
@@ -365,7 +356,6 @@ void handle_edge(WsPeer& p, Hub& hub) {
   p.ws.read_message_max(16 * 1024 * 1024);  // allow large JPEG frames
   EdgeCleanup cleanup{p, hub};
   for (;;) {
-    // Wait for the next message; any error (including disconnect) ends the loop.
     beast::error_code ec;
     buf.clear();
     p.ws.read(buf, ec);
@@ -388,7 +378,6 @@ void handle_edge(WsPeer& p, Hub& hub) {
           hub.edge_connected(j, [&p](const std::string& m) { return p.send(m); });
           cleanup.registered = true;
         } else if (!cleanup.registered) {
-          // Anything before hello is rejected.
           p.send(json{{"t", "error"}, {"error", "send hello first"}}.dump());
           break;
         } else if (t == "hands") {
@@ -427,8 +416,6 @@ void handle_display(WsPeer& p, Hub& hub) {
   hub.remove_display(id);
 }
 
-// ---- one connection ----------------------------------------------------------
-
 // Runs on its own thread for each incoming connection: read the first HTTP request, then either
 // upgrade to a WebSocket (/edge or /display) or answer it as plain HTTP.
 void session(tcp::socket sock, Hub& hub) {
@@ -456,8 +443,6 @@ void session(tcp::socket sock, Hub& hub) {
 }
 
 }  // namespace
-
-// ---- accept loop -----------------------------------------------------------------
 
 // Open the listening socket, then accept connections forever, giving each its own thread.
 void run_server(Hub& hub) {

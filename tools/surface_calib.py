@@ -1,24 +1,15 @@
 #!/usr/bin/env python3
-# tools/surface_calib.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   Surface calibration by hand / from a recording, for when the live `python3 ips.py calibrate auto` is not an
-#   option (e.g. testing on a laptop with a video recorded on the Pi). Two commands:
-#
-#     pattern   show (or --hide) the calibration marker pattern on the projected display, through the hub
-#     fit FILE  find the pattern in a photo or video of the projection, print the camera -> screen mapping and its
-#               accuracy, and with --apply install it in the running hub (camera --cam, default 0)
-#
-#   The pattern's layout depends only on the display size, so `fit` must use the size the display had when the
-#   video was recorded (--screen WxH; default: what the running hub reports, else 1920x1080).
-#
-#   Example (on the Pi, nobody needs to stand in front of the camera):
-#     python3 ips.py stop && python3 ips.py start          (hub only, so the camera is free)
-#     python3 tools/surface_calib.py pattern
-#     rpicam-vid -t 3000 -o calib.h264 --width 640 --height 480
-#     python3 tools/surface_calib.py pattern --hide
-#     python3 tools/surface_calib.py fit calib.h264 --apply --debug calib_debug.jpg
-# ---------------------------------------------------------------------------
+# tools/surface_calib.py: surface calibration from a recording, for when the live `python3 ips.py calibrate auto` is
+# not an option. `pattern` shows (or --hide) the marker pattern through the hub; `fit FILE` finds it in a photo/video,
+# prints the camera -> screen mapping and its accuracy, and with --apply installs it (camera --cam, default 0).
+# The layout depends only on the display size, so `fit` must use the size the display had when the video was recorded
+# (--screen WxH; default: what the running hub reports, else 1920x1080).
+# Example (on the Pi, nobody needs to stand in front of the camera):
+#   python3 ips.py stop && python3 ips.py start          (hub only, so the camera is free)
+#   python3 tools/surface_calib.py pattern
+#   rpicam-vid -t 3000 -o calib.h264 --width 640 --height 480
+#   python3 tools/surface_calib.py pattern --hide
+#   python3 tools/surface_calib.py fit calib.h264 --apply --debug calib_debug.jpg
 import argparse
 import os
 import sys

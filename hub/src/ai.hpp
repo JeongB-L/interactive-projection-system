@@ -1,10 +1,5 @@
-// ai.hpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DECLARES
-//   One function, ai_ask(), used by the AI-chat app. The display page sends a question to the hub
-//   (POST /api/ai); the hub calls the AI provider. The API key is read from the hub's environment
-//   (.env file), so the key never reaches the Pi or the browser.
-// ---------------------------------------------------------------------------
+// ai.hpp: ai_ask(), used by the AI-chat app (POST /api/ai). The API key is read from the hub's
+// environment (.env), so it never reaches the Pi or the browser.
 #pragma once
 #include <string>
 

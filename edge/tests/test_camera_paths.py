@@ -1,13 +1,5 @@
-# edge/tests/test_camera_paths.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   The agent's real-camera and video code paths, using stand-ins for the hardware so they run anywhere that has
-#   OpenCV + numpy (they are skipped otherwise):
-#     - Johnny's LatestFrameCamera (the "always give me the newest frame" capture thread),
-#     - agent.run_camera: frames -> hand tracking -> motion engine -> messages (wall-clock timestamps, mirror,
-#       camera failure, JPEG sending, cleanup),
-#     - agent.run_video: a photo / video file standing in for the camera.
-# ---------------------------------------------------------------------------
+# edge/tests/test_camera_paths.py: the agent's real-camera and video code paths (Johnny's LatestFrameCamera,
+# agent.run_camera, agent.run_video) with stand-ins for the hardware. Skipped without OpenCV + numpy.
 import os
 import tempfile
 import time

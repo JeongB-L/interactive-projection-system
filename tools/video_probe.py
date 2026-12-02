@@ -1,19 +1,9 @@
-# tools/video_probe.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   Diagnoses WHY a gesture video is (or is not) recognised. It runs the real MediaPipe hand tracker over
-#   a video ONCE, as fast as the machine allows, and prints:
-#     - in how many frames a hand was found,
-#     - the thumb-to-index "pinch ratio" the two engines use, as numbers (min / typical / max),
-#     - how many pinches each engine's thresholds would count, both on the raw landmark numbers and with
-#       the picture's width/height taken into account (landmark x and y are fractions of DIFFERENT sizes
-#       on a non-square picture, which distorts distances),
-#     - what Johnny's MotionEngine reports when it is fed the frames at the video's own frame times
-#       (so the result does not depend on how fast this computer is).
-#   It needs no hub and sends nothing anywhere. Optionally writes every frame's numbers to a CSV.
-# USAGE (on the Pi, from the repo folder):
+# tools/video_probe.py: diagnoses WHY a gesture video is (or is not) recognised. Runs the real MediaPipe tracker over
+# a video once and prints hand-found frames, the pinch ratio the engines use (min / typical / max), how many pinches
+# each engine's thresholds would count (raw, and with x/y scaled to real pixels: landmark x and y are fractions of
+# DIFFERENT sizes on a non-square picture, which distorts distances), and what Johnny's MotionEngine reports when fed
+# the video's own frame times. Sends nothing anywhere; optionally writes every frame's numbers to a CSV.
 #   .venv/bin/python tools/video_probe.py data/pinch720.mp4 --csv data/pinch_probe.csv
-# ---------------------------------------------------------------------------
 import argparse
 import math
 import os

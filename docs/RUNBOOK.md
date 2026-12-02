@@ -60,7 +60,7 @@ Options: `--source camera` for a USB webcam, `--cams 0 1` for two cameras, `--os
 - **Point** with the index finger: the red dot follows. **Pinch** (thumb + index, then open) to click. A pinch is always a
   click at the spot you pointed at just before pinching; the cursor does not follow the hand while pinched
   (`click_rewind_ms` and `click_drag_px` in `config.json`; measured: the tracked fingertip jumps ~250 px as the fingers close).
-- **Home**: pinch the ⌂ Home button at the bottom center of every app, or hold an open palm still for 1 s.
+- **Home**: pinch the ⌂ Home button at the bottom center of every app, or hold an open palm still for 4 s.
 - **Calibrate** tile in the launcher = `calibrate auto` (3 s countdown so you can step aside, then the result is shown).
 - **Snake**: pinch to start, then point where the snake should go (it turns toward the cursor). Swipes also steer.
 - **Clicks in external websites (Browser tile)**: need the virtual touchscreen. After every reboot run `sudo ~/ts.sh`

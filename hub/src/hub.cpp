@@ -1,12 +1,7 @@
-// hub.cpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DOES
-//   Implements the Hub (see hub.hpp). In real time, for every message from the Pi:
-//        parse -> fuse the two cameras -> recognize gestures -> send actions to the display page
-//   and alongside that it records the session, runs calibration, switches apps, and keeps the
-//   latency/fps numbers shown on the status page.
-//   Thread safety: many connection threads call in, so one mutex (m_) guards all hub state.
-// ---------------------------------------------------------------------------
+// hub.cpp: implements the Hub (see hub.hpp). For every message from the Pi:
+//   parse -> fuse the cameras -> recognize gestures -> send actions to the display page
+// plus recording, calibration, app switching and the status-page metrics.
+// Thread safety: many connection threads call in, so one mutex (m_) guards all hub state.
 #include "hub.hpp"
 
 #include "camview.hpp"
@@ -19,8 +14,6 @@
 namespace ips
 {
 
-	// ---- configuration ---------------------------------------------------------
-
 	// Read config.json. Missing file -> built-in defaults. Missing keys -> defaults for those keys.
 	Config Config::load(const std::string &path)
 	{
@@ -32,7 +25,6 @@ namespace ips
 			return c;
 		}
 		json j = json::parse(txt, nullptr, true, true); // last argument: allow // comments in the file
-		// Simple top-level settings.
 		c.port = j.value("port", c.port);
 		c.bind = j.value("bind", c.bind);
 		c.ui_dir = j.value("ui_dir", c.ui_dir);
@@ -49,7 +41,6 @@ namespace ips
 			c.record_landmarks = j["record"].value("landmarks", true);
 			c.record_frames = j["record"].value("frames", false);
 		}
-		// Gesture thresholds and the list of apps.
 		if (j.contains("gesture"))
 			c.gesture = GestureConfig::from_json(j["gesture"]);
 		// Which engine decides gestures: "hub" (our C++ rules, the default) or "edge" (Johnny's engine on the Pi).
@@ -65,9 +56,6 @@ namespace ips
 		return c;
 	}
 
-	// ---- construction and shutdown -------------------------------------------------
-
-	// Set up storage and the mapper, load any saved calibration, and start on the launcher.
 	Hub::Hub(Config cfg)
 		: cfg_(cfg), mapper_(cfg.screen_w, cfg.screen_h), rec_(cfg.gesture, cfg.screen_w, cfg.screen_h), click_steady_(cfg.gesture), calib_hold_(cfg.gesture)
 	{
@@ -75,7 +63,6 @@ namespace ips
 		edge_adapter_ = EdgeAdapter(cfg_.gesture.dead_zone_px);
 		blobs_ = make_blob_store(cfg_.blob_uri);
 		catalog_ = std::make_unique<Catalog>(cfg_.db_path);
-		// Reuse the calibration saved on a previous run, if there is one.
 		std::string txt = load_text(cfg_.calib_path);
 		if (!txt.empty())
 		{
@@ -104,8 +91,6 @@ namespace ips
 			recorder_.reset();
 		}
 	}
-
-	// ---- connections -----------------------------------------------------------
 
 	// A projected page connected: tell it what to show right now, and remember it for future broadcasts.
 	int Hub::add_display(Sender s)
@@ -151,6 +136,7 @@ namespace ips
 			apply_slides_locked(true, slides_deck_, false); // also tells the agent
 		else
 			send_edge({{"t", "slides"}, {"on", slides_on_}});
+		send_edge({{"t", "content"}, {"url", current_url_}, {"app", current_app_}});
 	}
 
 	// The Pi agent disconnected: close the recording and hide the cursor on the display.
@@ -174,8 +160,6 @@ namespace ips
 			broadcast({{"t", "calib_pattern"}, {"show", false}});
 		}
 	}
-
-	// ---- pipeline --------------------------------------------------------------
 
 	// Send a message to every display page; drop pages whose connection has died.
 	void Hub::broadcast(const json &j)
@@ -205,14 +189,14 @@ namespace ips
 		int64_t t0 = steady_us(); // start of our processing time
 		HandFrame f;
 		std::lock_guard lk(m_);
-		// Step 1: parse. A malformed message is counted, not fatal.
+		// Parse. A malformed message is counted, not fatal.
 		if (!parse_hand_frame(msg, f))
 		{
 			++bad_;
 			return;
 		}
 
-		// Step 2: bookkeeping for the status page: detect skipped frames, count frames, track fps and Pi tracking time.
+		// Bookkeeping for the status page: detect skipped frames, count frames, track fps and Pi tracking time.
 		auto ls = last_seq_.find(f.camera);
 		if (ls != last_seq_.end() && f.seq > ls->second + 1)
 			dropped_ += f.seq - ls->second - 1;
@@ -225,7 +209,7 @@ namespace ips
 		if (track_ms_.size() > 500)
 			track_ms_.pop_front();
 
-		// Step 3: fuse the cameras (cameras silent for stale_ms are ignored).
+		// Fuse the cameras (cameras silent for stale_ms are ignored).
 		int64_t stale = int64_t(cfg_.gesture.stale_ms) * 1000;
 		fuser_.update(f, mapper_, t0);
 		Fused fu = fuser_.fuse(t0, stale);
@@ -277,11 +261,10 @@ namespace ips
 				calib_record(sample);
 		}
 
-		// Step 5: record the raw message for later replay.
 		if (recorder_)
 			recorder_->event(msg);
 
-		// Step 6: measure how long we took, and (when something happened) the delay since the Pi captured the frame.
+		// Measure how long we took, and (when something happened) the delay since the Pi captured the frame.
 		double hub_ms = (steady_us() - t0) / 1000.0;
 		hub_ms_.push_back(hub_ms);
 		if (hub_ms_.size() > 1000)
@@ -303,7 +286,6 @@ namespace ips
 		const double ix[4] = {0.1, 0.9, 0.9, 0.1}, iy[4] = {0.1, 0.1, 0.9, 0.9};
 		if (calib_step_ >= 4)
 		{
-			// All four collected: solve one homography per camera that saw every marker.
 			std::array<Vec2, 4> dst;
 			for (int i = 0; i < 4; ++i)
 				dst[i] = {ix[i], iy[i]}; // fractions of the screen, so the calibration still fits if the display size changes
@@ -341,7 +323,6 @@ namespace ips
 		}
 		else
 		{
-			// More markers to go: show the next one.
 			broadcast({{"t", "calib"}, {"step", calib_step_}, {"total", 4}, {"x", ix[calib_step_] * mapper_.width()}, {"y", iy[calib_step_] * mapper_.height()}});
 		}
 	}
@@ -398,7 +379,6 @@ namespace ips
 		}
 		else if (edge_os_pointer_)
 			send_edge(a); // optionally also drive real OS mouse events on the Pi
-		// The "home" gesture returns to the launcher app.
 		if (g.kind == "home" && current_app_ != "launcher")
 		{
 			current_app_ = "launcher";
@@ -406,13 +386,12 @@ namespace ips
 		}
 	}
 
-	// ---- control ---------------------------------------------------------------
-
 	// Switch what the display page shows (caller must already hold the lock).
 	void Hub::content_locked(const std::string &url)
 	{
 		current_url_ = url;
 		broadcast({{"t", "content"}, {"url", url}, {"app", current_app_}});
+		send_edge({{"t", "content"}, {"url", url}, {"app", current_app_}}); // the agent shows the on-screen keyboard for the browser
 		// Whatever deck was on screen is gone now; slides mode ends with it if the deck had switched it on.
 		if (slides_deck_)
 			apply_slides_locked(slides_auto_ ? false : slides_on_, false, false);
@@ -518,9 +497,19 @@ namespace ips
 		broadcast({{"t", "calib"}, {"done", true}, {"cameras_calibrated", 0}});
 	}
 
-	// ---- automatic surface calibration -----------------------------------------------
 	// The agent owns the camera, so it does the measuring (edge/surface_calib.py); the hub only starts it, relays the
 	// pattern to the display, checks the agent's answer and installs it. See docs/PROTOCOL.md for the messages.
+
+	json Hub::open_drawing()
+	{
+		std::lock_guard lk(m_);
+		if (!edge_)
+			return {{"ok", false}, {"error", "no camera agent is connected (start it with `python3 ips.py pi-start`)"}};
+		send_edge({{"t", "open_drawing"}, {"w", mapper_.width()}, {"h", mapper_.height()}});
+		if (!edge_)
+			return {{"ok", false}, {"error", "the camera agent stopped responding"}};
+		return {{"ok", true}};
+	}
 
 	json Hub::calibrate_auto()
 	{
@@ -827,7 +816,6 @@ namespace ips
 	{
 		std::lock_guard lk(m_);
 		int64_t now = steady_us();
-		// Frames per second from the recent arrival times (0 if nothing arrived in the last 2 s).
 		double fps = 0; // frames per second over the last 2 seconds only (gaps between runs must not drag it down)
 		{
 			size_t n = 0;
@@ -840,7 +828,6 @@ namespace ips
 			if (n >= 2 && frame_times_.back() > oldest)
 				fps = (n - 1) / ((frame_times_.back() - oldest) / 1e6);
 		}
-		// Helper: median and 95th percentile of a timing list.
 		auto stats = [&](const std::deque<double> &d)
 		{
 			std::vector<double> v(d.begin(), d.end());

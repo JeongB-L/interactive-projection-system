@@ -1,33 +1,28 @@
 <!doctype html>
 <!--
-ui/apps/snake.html
-WHAT THIS FILE DOES
-  A small Snake game. Point at the wall and the snake steers toward your fingertip (the cursor).
-  Hand swipes (left / right / up / down) and the arrow keys also steer.
-  Works fully offline. Pinch (click) to start or restart.
+ui/apps/snake.html: a small offline Snake game. The snake steers toward the fingertip (the cursor); swipes and the arrow
+keys also steer. Pinch (click) to start or restart.
 -->
 <html lang="en"><head><meta charset="utf-8"><title>Snake</title>
-<!-- Styles: green theme, centered canvas. -->
 <style>
   body { margin: 0; background: #052e16; color: #fff; font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
   canvas { background: #022c22; border: 4px solid #16a34a; }
   #hud { font-size: 28px; margin-bottom: 12px; }
+  html, body { user-select: none; -webkit-user-select: none; touch-action: none; }
+  * { -webkit-user-drag: none; }
 </style></head>
 <body>
 <div id="hud">Score 0 — pinch to start, then point where the snake should go</div>
 <canvas id="c" width="800" height="600"></canvas>
 <script>
-// Canvas, its drawing context, and the score line.
 const c = document.getElementById('c'), ctx = c.getContext('2d'), hud = document.getElementById('hud');
 const N = 20, W = c.width / 40, H = c.height / 30;   // 40 x 30 cells
-// Game state: snake cells, direction, food cell, score, and the game-clock timer.
 let snake, dir, food, score, timer = null;
 // New game: reset the snake in the middle and start the game clock (a tick every 120 ms).
 function start() {
   snake = [{ x: 20, y: 15 }, { x: 19, y: 15 }, { x: 18, y: 15 }]; dir = { x: 1, y: 0 }; score = 0; place();
   clearInterval(timer); timer = setInterval(step, 120);
 }
-// Put the food on a random cell.
 function place() { food = { x: Math.floor(Math.random() * 40), y: Math.floor(Math.random() * 30) }; }
 // One game tick: move the head; end the game on a wall or self hit; grow when eating; redraw.
 function step() {
@@ -70,4 +65,6 @@ function chase() {
 addEventListener('ips-swipe', e => steer(e.detail.dir));
 addEventListener('keydown', e => steer({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[e.key]));
 addEventListener('click', () => { if (!timer) start(); });
+// A real touch (pinch) starts too, even if the fingertip drifted while held (then no 'click' would follow).
+addEventListener('pointerup', () => { if (!timer) start(); });
 </script></body></html>

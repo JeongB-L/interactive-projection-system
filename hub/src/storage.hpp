@@ -1,15 +1,6 @@
-// storage.hpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DECLARES
-//   How the hub keeps data. The rule: big bytes live in FILES, the database only INDEXES them.
-//     - IBlobStore / LocalFsBlobStore : writes files (camera video, recordings). Local disk today;
-//                                       another store (e.g. a NAS or cloud bucket) could be added later
-//                                       by implementing the same interface.
-//     - Catalog                       : the SQLite database. One row per session and one row per file
-//                                       (key + URI + size + metadata), never the file contents.
-//     - SessionRecorder               : used while a Pi is connected; writes events and video frames
-//                                       into the blob store and registers them in the Catalog.
-// ---------------------------------------------------------------------------
+// storage.hpp: how the hub keeps data. Big bytes live in FILES (IBlobStore, local disk today);
+// the SQLite Catalog only INDEXES them (one row per session and per file, never the contents).
+// SessionRecorder writes a connected Pi's events and video frames into both.
 #pragma once
 #include <filesystem>
 #include <map>
@@ -24,8 +15,6 @@ struct sqlite3; // forward declaration so we don't need <sqlite3.h> in this head
 
 namespace ips
 {
-
-	// ---- blob store ---------------------------------------------------------------
 
 	// A handle for writing one file piece by piece.
 	class BlobWriter
@@ -64,8 +53,6 @@ namespace ips
 	// Any other scheme throws, because only local storage is implemented (by design: no cloud costs).
 	std::unique_ptr<IBlobStore> make_blob_store(const std::string &blob_uri);
 
-	// ---- catalog (SQLite index) ----------------------------------------------------
-
 	class Catalog
 	{
 	public:
@@ -89,8 +76,6 @@ namespace ips
 		sqlite3 *db_ = nullptr;
 		std::mutex m_; // many connection threads share one database handle
 	};
-
-	// ---- session recorder -------------------------------------------------------------
 
 	// One recording per Pi connection: events as one NDJSON file, camera frames as one MJPEG file per camera.
 	class SessionRecorder

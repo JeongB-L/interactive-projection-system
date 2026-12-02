@@ -1,14 +1,6 @@
-// ai.cpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DOES
-//   Implements ai_ask(): sends one question to the AI provider over HTTPS and returns the answer.
-//   Settings come from the environment (loaded from .env at startup):
-//     ANTHROPIC_API_KEY  required; without it the function returns a clear "not configured" error
-//     AI_MODEL           optional model name
-//     AI_HOST            optional provider host (default api.anthropic.com)
-//     SSL_CERT_FILE      optional certificate bundle, if the system has none
-//   Nothing is sent anywhere unless a key is configured.
-// ---------------------------------------------------------------------------
+// ai.cpp: ai_ask() sends one question to the AI provider over HTTPS and returns the answer.
+// Environment (from .env): ANTHROPIC_API_KEY (required; without it nothing is sent), AI_MODEL,
+// AI_HOST (default api.anthropic.com), SSL_CERT_FILE (optional CA bundle if the system has none).
 #include "ai.hpp"
 
 #include <boost/asio.hpp>
@@ -18,7 +10,6 @@
 
 namespace ips
 {
-	// Short names for the Boost networking namespaces used below.
 	namespace beast = boost::beast;
 	namespace http = beast::http;
 	namespace net = boost::asio;
@@ -27,7 +18,6 @@ namespace ips
 
 	json ai_ask(const std::string &prompt, int &status)
 	{
-		// Step 1: no key configured -> explain how to set one, and do not touch the network.
 		std::string key = env_or("ANTHROPIC_API_KEY");
 		if (key.empty())
 		{
@@ -38,7 +28,6 @@ namespace ips
 		std::string model = env_or("AI_MODEL", "claude-haiku-5-5");
 		try
 		{
-			// Step 2: set up a TLS client that verifies the server's certificate.
 			net::io_context ioc;
 			ssl::context ctx(ssl::context::tls_client);
 			ctx.set_default_verify_paths();
@@ -57,7 +46,6 @@ namespace ips
 			beast::get_lowest_layer(stream).connect(resolver.resolve(host, "443"));
 			stream.handshake(ssl::stream_base::client);
 
-			// Step 4: build and send the request (key goes in a header, question in the JSON body).
 			json body = {{"model", model}, {"max_tokens", 400}, {"messages", json::array({{{"role", "user"}, {"content", prompt}}})}};
 			http::request<http::string_body> req{http::verb::post, "/v1/messages", 11};
 			req.set(http::field::host, host);
@@ -68,7 +56,6 @@ namespace ips
 			req.prepare_payload();
 			http::write(stream, req);
 
-			// Step 5: read the full response and close the connection.
 			beast::flat_buffer buf;
 			http::response<http::string_body> res;
 			http::read(stream, buf, res);
@@ -83,7 +70,6 @@ namespace ips
 				std::string msg = j.is_object() && j.contains("error") ? j["error"].value("message", "error") : "provider error";
 				return {{"ok", false}, {"error", msg}, {"provider_status", res.result_int()}};
 			}
-			// Step 6b: success: join the text parts of the answer.
 			std::string text;
 			for (const auto &c : j.value("content", json::array()))
 				if (c.value("type", "") == "text")

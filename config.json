@@ -36,7 +36,7 @@
     "min_cutoff": 1.0,
     "beta": 0.02,
     // Hold an open palm still this long to go back to the launcher.
-    "home_hold_ms": 1000,
+    "home_hold_ms": 4000,
     // A camera that has been silent this long is ignored (so a frozen camera cannot move the cursor).
     "stale_ms": 150,
     // Pinch-drift fix: a click lands where the cursor was this long before the pinch was detected
@@ -45,15 +45,16 @@
     // While pinched the cursor stays still; moving farther than this (pixels) turns the pinch into a drag.
     // 0 = never drag: a pinch is always a click. Measured on the wall: the tracked fingertip jumps ~250 px
     // as the fingers close and drifts 100-200 px more while held, so any drag threshold misfires.
-    "click_drag_px": 0
+    "click_drag_px": 30
   },
   // Apps shown in the launcher. 'url' may be a page served by the hub (/apps/...) or any web address.
   "apps": [
-    { "id": "browser", "name": "Browser", "url": "https://www.google.com/webhp?igu=1", "needs_internet": true },
-    { "id": "ai", "name": "AI chat", "url": "/apps/ai.html", "needs_internet": true },
+    // Demo set: Snake and Browser (Calibrate is a built-in launcher tile). Uncomment the others to bring them back.
     { "id": "snake", "name": "Snake", "url": "/apps/snake.html", "needs_internet": false },
+    { "id": "browser", "name": "Browser", "url": "https://www.google.com/webhp?igu=1", "needs_internet": true }
+    // { "id": "ai", "name": "AI chat", "url": "/apps/ai.html", "needs_internet": true },
     // Present a Google Slides / PowerPoint / PDF deck; swipes change slides (see docs/RUNBOOK.md "Slides mode").
-    { "id": "slides", "name": "Slides", "url": "/apps/slides.html", "needs_internet": true }
+    // { "id": "slides", "name": "Slides", "url": "/apps/slides.html", "needs_internet": true }
   ],
   // PDF presentations for the Slides app (copy .pdf files here; served at /decks/<name>.pdf).
   "decks_dir": "data/decks"

@@ -1,14 +1,6 @@
-// test_main.cpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DOES
-//   Unit tests for the hub's pure logic and storage. No test framework is needed: each TEST(...)
-//   below registers itself, main() at the bottom runs them all, and CHECK(...) records a failure.
-//   Run with:  python ips.py test      (exit code 0 = all passed)
-//   Covered: homography math, cursor mapping, pinch hysteresis, swipe, home, hand loss, dead zone,
-//            two-camera fusion (including the pose-change bug fix), the blob store + SQLite catalog, and the
-//            automatic surface calibration (validation, clamping, the hub side of the agent protocol).
-// ---------------------------------------------------------------------------
-// Minimal self-contained tests (no framework). Run: ips_tests
+// test_main.cpp: unit tests for the hub's pure logic and storage, with no test framework: each TEST(...)
+// registers itself, main() runs them all, and CHECK(...) records a failure.
+// Run with `python ips.py test` (exit code 0 = all passed).
 #include <cstdio>
 #include <filesystem>
 
@@ -20,7 +12,6 @@
 #include "slides.hpp"
 
 using namespace ips;
-// Counters for the final summary: failed checks and total checks run.
 static int g_fail = 0, g_run = 0;
 // CHECK(cond): count it, and print the file/line if the condition is false.
 #define CHECK(c) do { ++g_run; if (!(c)) { ++g_fail; std::printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -29,7 +20,6 @@ static int g_fail = 0, g_run = 0;
 struct T { const char* n; void (*f)(); };
 static std::vector<T>& tests() { static std::vector<T> v; return v; }
 
-// Helper: how many gestures of a given kind are in a list.
 static int count(const std::vector<Gesture>& v, const char* k) {
   int n = 0;
   for (auto& g : v) if (g.kind == k) ++n;
@@ -183,7 +173,6 @@ TEST(fusion_weights_by_confidence_and_drops_stale) {
 }
 
 
-// (helper below builds a hand with realistic finger positions, so open palm vs pointing can be told apart)
 // A hand with real finger geometry: open palm centred at (px,py), or pointing with the index tip there.
 static Hand pose_hand(bool open, double px, double py, float score) {
   Hand h; h.score = score;
@@ -265,10 +254,7 @@ TEST(storage_catalog_points_at_blobs) {
   fs::remove_all(tmp, ec1);
 }
 
-// Runs every registered test, prints ok/FAIL per test and a summary, and returns non-zero on failure.
-// ============================================================================================
-// Johnny's motion engine -> gestures (EdgeAdapter), and the hub's "hub" / "edge" gesture_source modes
-// ============================================================================================
+// ---- Johnny's motion engine -> gestures (EdgeAdapter), and the hub's "hub" / "edge" gesture_source modes ------
 
 // A hand as Johnny's engine reports it (normalized fingertip), and a whole motion result with events.
 static json m_hand(int id, double x, double y, bool detected = true) {
@@ -533,6 +519,17 @@ TEST(swipes_and_zooms_reach_the_display) {
 	const json *zm = f.first("zoom");
 	CHECK(sw && (*sw)["detail"] == "left");
 	CHECK(zm && (*zm)["detail"] == "in");
+}
+
+TEST(drawing_asks_the_agent_for_a_screen_sized_krita_canvas) {
+	HubFixture f("edge");
+	CHECK(f.hub->open_drawing()["ok"] == false);
+	std::vector<json> sent;
+	f.hub->edge_connected({{"t", "hello"}, {"device", "pi5"}}, [&sent](const std::string &m) { sent.push_back(json::parse(m)); return true; });
+	CHECK(f.hub->open_drawing()["ok"] == true);
+	const json *o = nullptr;
+	for (auto &m : sent) if (m.value("t", "") == "open_drawing") o = &m;
+	CHECK(o && (*o)["w"] == 1000 && (*o)["h"] == 500);
 }
 
 TEST(status_reports_how_many_frames_carried_motion_data) {

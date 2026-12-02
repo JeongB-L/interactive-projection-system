@@ -1,12 +1,7 @@
-# edge/tests/test_real_tracker.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   The REAL MediaPipe hand model on a REAL photo of hands, end to end through our agent and Johnny's engine.
-#   These tests are skipped automatically unless MediaPipe, the model file and a test photo are all available:
-#     model : models/hand_landmarker.task          (or set IPS_TEST_MODEL)   - setup.sh --pi downloads it
-#     photo : data/hands.jpg                       (or set IPS_TEST_PHOTO)   - see docs/RUNBOOK.md for the sample
-#   On the Raspberry Pi they run as part of `python3 ips.py test`.
-# ---------------------------------------------------------------------------
+# edge/tests/test_real_tracker.py: the REAL MediaPipe hand model on a REAL photo, end to end through our agent and
+# Johnny's engine. Skipped unless MediaPipe, the model and the photo are all available:
+#   model : models/hand_landmarker.task          (or set IPS_TEST_MODEL)   - setup.sh --pi downloads it
+#   photo : data/hands.jpg                       (or set IPS_TEST_PHOTO)   - see docs/RUNBOOK.md for the sample
 import os
 import time
 import types

@@ -1,9 +1,5 @@
-# edge/tests/test_wsclient.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   The agent's tiny WebSocket client (edge/wsclient.py): reading messages that the server split into several
-#   frames, answering pings, and closing, using a scripted stand-in for the network (no sockets needed).
-# ---------------------------------------------------------------------------
+# edge/tests/test_wsclient.py: the agent's WebSocket client (edge/wsclient.py) against a scripted stand-in for the
+# network: multi-frame messages, pings, and closing.
 import struct
 import unittest
 

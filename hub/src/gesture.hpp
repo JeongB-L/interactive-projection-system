@@ -1,14 +1,7 @@
-// gesture.hpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DECLARES
-//   The "brain" types of the hub, all pure logic (no sockets, no files; time is passed in, so a
-//   recorded session replays to exactly the same result):
-//     1. Mapper / Homography : converts a position in camera space to projector pixels.
-//     2. Fuser               : combines what the two cameras see into one hand.
-//     3. RuleRecognizer      : turns the fused hand into gestures (move, click, swipe, home).
-//   RuleRecognizer is the DEFAULT EXAMPLE gesture detector; a teammate's smarter recognizer
-//   can replace it (see docs/INTERFACES.md).
-// ---------------------------------------------------------------------------
+// gesture.hpp: the hub's pure-logic types (no sockets, no files; time is passed in, so a recorded
+// session replays to exactly the same result): Mapper/Homography (camera -> projector pixels), Fuser
+// (combines the cameras into one hand), RuleRecognizer (the DEFAULT EXAMPLE gesture detector; a
+// teammate's recognizer can replace it, see docs/INTERFACES.md) and EdgeAdapter (Johnny's engine).
 #pragma once
 #include <array>
 #include <deque>
@@ -41,8 +34,6 @@ namespace ips
 		double click_drag_px = 250;					   // while pinched the cursor is frozen; moving farther than this turns it into a drag
 		static GestureConfig from_json(const json &j); // read overrides from config.json
 	};
-
-	// ---- 1. camera -> projector mapping -----------------------------------------
 
 	// A 3x3 matrix (row-major) that maps a camera point to a projector pixel, including perspective.
 	struct Homography
@@ -87,8 +78,6 @@ namespace ips
 		int w_, h_;
 		std::map<int, Homography> hs_; // camera index -> its calibration
 	};
-
-	// ---- 2. features and camera fusion --------------------------------------------
 
 	// What we extract from ONE camera's view of ONE hand.
 	struct CamFeature
@@ -149,8 +138,6 @@ namespace ips
 		std::map<int, Vec2> anchor_;					 // fingertip per camera when the pinch started
 		std::map<int, std::pair<Vec2, int>> sum_;		 // running sum + count per camera over the hold
 	};
-
-	// ---- 3. gesture recognizer ----------------------------------------------------
 
 	// One thing the user did.
 	struct Gesture

@@ -1,10 +1,5 @@
-# edge/tests/test_agent.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   The Pi agent (edge/agent.py) without any hardware: the message format the hub depends on, the fake-hand
-#   routine (including both of Johnny's engine's events on it), replaying a recording, the progress line, and the
-#   command-line interface.
-# ---------------------------------------------------------------------------
+# edge/tests/test_agent.py: the Pi agent (edge/agent.py) without hardware: the message format the hub depends on,
+# the fake-hand routine, replay, the progress line, and the command-line interface.
 import contextlib
 import io
 import json

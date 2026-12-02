@@ -1,11 +1,6 @@
-# edge/tests/test_motion_bridge.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE TESTS
-#   Johnny's MotionEngine as it is used by our agent (through edge/motion_bridge.py): the shape of its output,
-#   hand IDs, pinch / swipe / zoom events, robustness to bad input, and that it behaves identically every run.
-#   Johnny's own 13 tests (in edge/pi_hand_tracking_v2/tests) cover the engine in isolation; these cover the
-#   integration with our hand format.
-# ---------------------------------------------------------------------------
+# edge/tests/test_motion_bridge.py: Johnny's MotionEngine as our agent uses it (through edge/motion_bridge.py).
+# Johnny's own tests (edge/pi_hand_tracking_v2/tests) cover the engine in isolation; these cover the integration
+# with our hand format.
 import json
 import unittest
 

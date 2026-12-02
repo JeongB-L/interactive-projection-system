@@ -1,16 +1,7 @@
-// hub.hpp
-// ---------------------------------------------------------------------------
-// WHAT THIS FILE DECLARES
-//   The Hub: the coordinator that ties everything together. It receives parsed messages from the
-//   server, runs them through the pipeline
-//        hand data -> fuse cameras -> recognize gestures -> actions
-//   and then pushes the actions to the display page(s). It also owns:
-//     - calibration (camera -> projector mapping),
-//     - which app is on screen,
-//     - recording (via storage.hpp),
-//     - live metrics for the status page.
-//   It does NOT do any networking itself: the server gives it messages and "sender" callbacks.
-// ---------------------------------------------------------------------------
+// hub.hpp: the Hub, the coordinator. It runs parsed messages through the pipeline
+//   hand data -> fuse cameras -> recognize gestures -> actions
+// and pushes the actions to the display page(s). It also owns calibration, the current app, recording
+// and live metrics. It does no networking itself: the server gives it messages and "sender" callbacks.
 #pragma once
 #include <deque>
 #include <functional>
@@ -95,6 +86,7 @@ namespace ips
 		// Returns the new state, as in /api/status "slides".
 		json set_slides(const json &req);
 		void on_slides_state(const json &msg); // agent: what its keyboard output did with the last switch
+		json open_drawing();
 		void shutdown();							// flush recordings before exit
 
 		// --- queries ---

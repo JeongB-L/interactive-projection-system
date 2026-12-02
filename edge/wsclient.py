@@ -1,10 +1,4 @@
 # edge/wsclient.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   A tiny WebSocket client written with only Python's standard library, so the fake Pi (and the
-#   agent) need no pip packages. It implements just what we use: connect, send text/binary
-#   messages, receive text messages.
-# ---------------------------------------------------------------------------
 """Minimal WebSocket client using only the standard library (so the Pi agent needs no pip install
 for the simulator). Supports text/binary send, and receiving text frames; no fragmentation, no TLS."""
 import base64
@@ -19,7 +13,6 @@ class WSClosed(Exception):
     pass
 
 
-# One WebSocket connection.
 class WS:
     def __init__(self, host, port, path):
         # Open the TCP connection (5 s timeout) and turn off the small-packet delay (Nagle)
@@ -63,11 +56,9 @@ class WS:
         with self._lock:
             self.sock.sendall(hdr + mask + masked)
 
-    # Send a text message (our JSON).
     def send_text(self, s):
         self._send(0x1, s.encode())
 
-    # Send a binary message (camera JPEGs).
     def send_binary(self, b):
         self._send(0x2, b)
 
@@ -83,7 +74,6 @@ class WS:
             buf += chunk
         return buf
 
-    # Wait for the next text message from the hub; answer pings; raise WSClosed when the server closes.
     def recv_text(self):
         """Blocks until a complete text message arrives; answers pings; raises WSClosed on close.
         A big message may arrive split into several frames (the first has the text opcode, the rest are
@@ -111,7 +101,6 @@ class WS:
             if fin and parts:
                 return b"".join(parts).decode()
 
-    # Close the socket (ignore errors).
     def close(self):
         try:
             self.sock.close()
@@ -121,6 +110,5 @@ class WS:
 
 # Faster masking for large payloads such as JPEGs: XOR whole integers instead of one byte at a time.
 def _mask_big(payload, mask):
-    # fast path for large JPEG payloads
     m = (mask * (len(payload) // 4 + 1))[:len(payload)]
     return (int.from_bytes(payload, "big") ^ int.from_bytes(m, "big")).to_bytes(len(payload), "big")

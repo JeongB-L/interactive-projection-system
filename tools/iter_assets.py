@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-# tools/iter_assets.py
-# ---------------------------------------------------------------------------
-# WHAT THIS FILE DOES
-#   A small example of how a machine-learning job would use the stored data: loop over every row
-#   of the SQLite catalog, resolve each file's URI, and read the file. The database holds only
-#   pointers; this script follows them.
-# ---------------------------------------------------------------------------
+# tools/iter_assets.py: example ML-style loop over the SQLite catalog. The database holds only pointers; this follows them.
 """Example: walk every stored file listed in the SQLite catalog (what an ML job would do).
 
   python tools/iter_assets.py                      # list everything
@@ -27,7 +21,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Turn a file:// URI into an open file. This is the ONE place to change if the files
 # ever live somewhere else (another storage type needs its own reader here).
 def open_uri(uri):
-    # Split the URI into scheme and path.
     u = urlparse(uri)
     if u.scheme == "file":
         path = unquote(u.path)
@@ -35,7 +28,6 @@ def open_uri(uri):
         if os.name == "nt" and path.startswith("/") and len(path) > 2 and path[2] == ":":
             path = path[1:]
         return open(path, "rb")
-    # Any scheme other than file:// has no reader yet.
     raise NotImplementedError("add a reader for %s:// here" % u.scheme)
 
 
@@ -58,7 +50,6 @@ if __name__ == "__main__":
     ap.add_argument("--db", default=os.path.join(ROOT, "data", "ips.db"))
     ap.add_argument("--kind")
     a = ap.parse_args()
-    # Count how many files were read successfully.
     total = 0
     for r in iter_assets(a.db, a.kind):
         try:
